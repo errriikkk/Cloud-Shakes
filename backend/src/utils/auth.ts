@@ -11,7 +11,7 @@ const JWT_AUDIENCE = 'shakes-cloud-api';
 
 // Access token: short-lived (15 minutes)
 export const generateAccessToken = (payload: object): string => {
-    return jwt.sign(payload, JWT_SECRET, {
+    return jwt.sign({ ...payload, type: 'access' }, JWT_SECRET, {
         expiresIn: '15m',
         issuer: JWT_ISSUER,
         audience: JWT_AUDIENCE,
