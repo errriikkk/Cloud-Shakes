@@ -1,6 +1,10 @@
 export interface ScannedFile {
     file: File;
     path: string; // Relative path from the dropped folder
+    /** Existing file to delete once this upload has completed successfully (replace). */
+    replaceFileId?: string;
+    /** Name to store the file under (defaults to file.name), e.g. "report (2).pdf". */
+    name?: string;
 }
 
 export async function scanItems(items: DataTransferItemList): Promise<ScannedFile[]> {

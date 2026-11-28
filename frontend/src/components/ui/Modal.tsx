@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { X } from "lucide-react";
@@ -9,119 +9,145 @@ interface ModalProps {
     isOpen: boolean;
     onClose: () => void;
     title?: string;
+    description?: string;
     children: React.ReactNode;
     width?: string;
+    /** Prevent closing via backdrop/Escape (e.g. while saving). */
+    dismissible?: boolean;
 }
 
-export function Modal({ isOpen, onClose, title, children, width = "max-w-md" }: ModalProps) {
+// Stack of open modals: only the top one reacts to Escape, and scroll is unlocked
+// only when the last one closes.
+const stack: string[] = [];
+let lockedScrollY = 0;
+
+function lockScroll() {
+    if (stack.length === 1) {
+        lockedScrollY = window.scrollY;
+        const sbw = window.innerWidth - document.documentElement.clientWidth;
+        document.body.style.overflow = "hidden";
+        if (sbw > 0) document.body.style.paddingRight = `${sbw}px`; // avoid layout shift
+    }
+}
+function unlockScroll() {
+    if (stack.length === 0) {
+        document.body.style.overflow = "";
+        document.body.style.paddingRight = "";
+        window.scrollTo({ top: lockedScrollY });
+    }
+}
+
+const FOCUSABLE = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+export function Modal({ isOpen, onClose, title, description, children, width = "max-w-md", dismissible = true }: ModalProps) {
     const [mounted, setMounted] = useState(false);
+    const id = useId();
+    const panelRef = useRef<HTMLDivElement>(null);
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
+
+    useEffect(() => setMounted(true), []);
 
     useEffect(() => {
-        setMounted(true);
-        return () => setMounted(false);
-    }, []);
+        if (!isOpen) return;
+        const previouslyFocused = document.activeElement as HTMLElement | null;
+        stack.push(id);
+        lockScroll();
 
-    useEffect(() => {
-        const handleEsc = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onClose();
+        // Focus the first field (or the panel) once it has rendered.
+        const t = setTimeout(() => {
+            const panel = panelRef.current;
+            if (!panel || panel.contains(document.activeElement)) return;
+            const target = panel.querySelector<HTMLElement>('[autofocus], input, textarea, select') || panel;
+            target.focus({ preventScroll: true });
+        }, 30);
+
+        const onKey = (e: KeyboardEvent) => {
+            if (stack[stack.length - 1] !== id) return;
+            if (e.key === "Escape" && dismissible) {
+                e.stopPropagation();
+                onCloseRef.current();
+            } else if (e.key === "Tab" && panelRef.current) {
+                // Keep keyboard focus inside the dialog
+                const items = Array.from(panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(el => el.offsetParent !== null);
+                if (!items.length) return;
+                const first = items[0], last = items[items.length - 1];
+                if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+                else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+            }
         };
-        if (isOpen) window.addEventListener("keydown", handleEsc);
-        return () => window.removeEventListener("keydown", handleEsc);
-    }, [isOpen, onClose]);
+        window.addEventListener("keydown", onKey);
 
-    // Prevent body scroll when modal is open
-    useEffect(() => {
-        if (isOpen) {
-            document.body.style.overflow = 'hidden';
-            document.documentElement.style.overflow = 'hidden';
-        } else {
-            document.body.style.overflow = '';
-            document.documentElement.style.overflow = '';
-        }
         return () => {
-            document.body.style.overflow = '';
-            document.documentElement.style.overflow = '';
+            clearTimeout(t);
+            window.removeEventListener("keydown", onKey);
+            const i = stack.lastIndexOf(id);
+            if (i >= 0) stack.splice(i, 1);
+            unlockScroll();
+            previouslyFocused?.focus?.({ preventScroll: true });
         };
-    }, [isOpen]);
+    }, [isOpen, id, dismissible]);
 
-    if (!mounted || !isOpen) return null;
+    if (!mounted) return null;
 
-    const modalContent = (
+    return createPortal(
         <AnimatePresence>
             {isOpen && (
-                <>
-                    {/* Backdrop - Full screen coverage */}
+                <div className="fixed inset-0 z-[9998] flex items-end sm:items-center justify-center sm:p-4" key="modal">
                     <motion.div
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
-                        onClick={onClose}
-                        className="fixed inset-0 z-[9998] bg-black/70 backdrop-blur-sm"
-                        style={{
-                            margin: 0,
-                            padding: 0,
-                            top: 0,
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            width: '100vw',
-                            height: '100vh',
-                        }}
+                        transition={{ duration: 0.15 }}
+                        onClick={() => dismissible && onClose()}
+                        className="absolute inset-0 bg-black/60 backdrop-blur-[2px]"
+                        aria-hidden="true"
                     />
-
-                    {/* Modal Content - Centered on screen */}
-                    <div
-                        className="fixed inset-0 z-[9999] flex items-center justify-center p-4 pointer-events-none"
-                        style={{
-                            margin: 0,
-                            padding: '1rem',
-                            top: 0,
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            width: '100vw',
-                            height: '100vh',
-                        }}
+                    <motion.div
+                        ref={panelRef}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby={title ? `${id}-title` : undefined}
+                        aria-describedby={description ? `${id}-desc` : undefined}
+                        tabIndex={-1}
+                        initial={{ opacity: 0, scale: 0.97, y: 12 }}
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        exit={{ opacity: 0, scale: 0.97, y: 12 }}
+                        transition={{ duration: 0.18, ease: [0.4, 0, 0.2, 1] }}
+                        className={`relative w-full ${width} bg-background border border-border/60 shadow-2xl shadow-black/20 rounded-t-2xl sm:rounded-2xl overflow-hidden flex flex-col max-h-[92vh] sm:max-h-[88vh] outline-none`}
                     >
-                        <motion.div
-                            initial={{ opacity: 0, scale: 0.95, y: 20 }}
-                            animate={{ opacity: 1, scale: 1, y: 0 }}
-                            exit={{ opacity: 0, scale: 0.95, y: 20 }}
-                            transition={{ duration: 0.2, ease: [0.4, 0, 0.2, 1] }}
-                            onClick={(e) => e.stopPropagation()}
-                            className={`pointer-events-auto w-full ${width} bg-background border border-border/60 shadow-2xl shadow-black/[0.1] rounded-3xl overflow-hidden flex flex-col max-h-[90vh]`}
-                        >
-                            {/* Header */}
-                            {title && (
-                                <div className="flex items-center justify-between px-6 py-4 border-b border-border/40 bg-muted/20">
-                                    {title && <h3 className="text-base font-bold text-foreground tracking-tight">{title}</h3>}
+                        {title && (
+                            <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-border/50">
+                                <div className="min-w-0">
+                                    <h3 id={`${id}-title`} className="text-base font-semibold text-foreground tracking-tight truncate">{title}</h3>
+                                    {description && <p id={`${id}-desc`} className="text-sm text-muted-foreground mt-0.5">{description}</p>}
+                                </div>
+                                {dismissible && (
                                     <button
+                                        type="button"
                                         onClick={onClose}
-                                        className="p-1.5 rounded-xl hover:bg-muted text-muted-foreground hover:text-foreground transition-all"
+                                        aria-label="Cerrar"
+                                        className="-mr-1.5 p-1.5 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
                                     >
                                         <X className="w-5 h-5" />
                                     </button>
-                                </div>
-                            )}
-
-                            {/* Body */}
-                            <div className="p-6 overflow-y-auto custom-scrollbar">
-                                {children}
+                                )}
                             </div>
-                        </motion.div>
-                    </div>
-                </>
+                        )}
+                        <div className="p-6 overflow-y-auto overscroll-contain custom-scrollbar">
+                            {children}
+                        </div>
+                    </motion.div>
+                </div>
             )}
-        </AnimatePresence>
+        </AnimatePresence>,
+        document.body
     );
-
-    return createPortal(modalContent, document.body);
 }
 
-// Sub-components for structure
 export function ModalFooter({ children, center, className = "" }: { children: React.ReactNode, center?: boolean, className?: string }) {
     return (
-        <div className={`flex items-center ${center ? 'justify-center' : 'justify-end'} gap-3 mt-8 pt-6 border-t border-border/40 ${className}`}>
+        <div className={`flex flex-col-reverse sm:flex-row items-stretch sm:items-center ${center ? 'sm:justify-center' : 'sm:justify-end'} gap-2 sm:gap-3 mt-6 pt-5 border-t border-border/50 ${className}`}>
             {children}
         </div>
     );

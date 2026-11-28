@@ -38,16 +38,13 @@ function getCsrfTokenFromCookie(): string | null {
     if (typeof document === 'undefined') return null;
     const match = document.cookie.match(/(?:^|;\s*)csrf-token=([^;]*)/);
     if (!match) {
-        console.warn('[CSRF] No csrf-token cookie found');
         return null;
     }
     // Try to decode, but if it fails, use raw value
     try {
         const decoded = decodeURIComponent(match[1]);
-        console.log('[CSRF] Token from cookie (first 10 chars):', decoded.substring(0, 10) + '...');
         return decoded;
     } catch {
-        console.log('[CSRF] Token from cookie (raw, first 10 chars):', match[1].substring(0, 10) + '...');
         return match[1];
     }
 }
@@ -69,9 +66,7 @@ function setupAxiosInterceptors(onLogout: () => void, setCsrfToken: (token: stri
             const token = globalCsrfToken || getCsrfTokenFromCookie();
             if (token && config.headers) {
                 config.headers['X-CSRF-Token'] = token;
-                console.log(`[CSRF] Header injected: Yes (${method} ${config.url})`);
             } else {
-                console.warn(`[CSRF] Header NOT injected: No token found (${method} ${config.url})`);
             }
         }
         return config;
@@ -112,12 +107,10 @@ function setupAxiosInterceptors(onLogout: () => void, setCsrfToken: (token: stri
                 isRefreshing = true;
 
                 try {
-                    console.log('[CSRF] 403 error detected, refreshing token...');
                     const res = await axios.post(API_ENDPOINTS.AUTH.REFRESH, {}, { withCredentials: true });
                     const newToken = res.data.csrfToken;
                     globalCsrfToken = newToken;
                     setCsrfToken(newToken);
-                    console.log('[CSRF] Token refreshed, retrying request...');
 
                     // Retry all queued requests
                     refreshQueue.forEach(({ resolve, config }) => {

@@ -1,4 +1,5 @@
 import express from 'express';
+import { canWriteFolder, sanitizeFilename } from '../utils/fileAccess';
 import prisma from '../config/db';
 import { protect, AuthRequest } from '../middleware/authMiddleware';
 import { minioClient, BUCKET_NAME } from '../utils/storage';
@@ -11,10 +12,17 @@ const router = express.Router();
 // @access  Private
 router.post('/', protect, async (req: AuthRequest, res, next) => {
     try {
-        const { name, parentId } = req.body;
+        const { parentId } = req.body;
+        const name = typeof req.body?.name === 'string' ? sanitizeFilename(req.body.name) : '';
 
-        if (!name) {
+        if (!name || !req.body?.name?.trim()) {
             return res.status(400).json({ message: 'Folder name is required' });
+        }
+        if (!req.user.isAdmin && !(req.user.permissions || []).includes('create_folders') && !(req.user.permissions || []).includes('upload_files')) {
+            return res.status(403).json({ message: 'You do not have permission to create folders' });
+        }
+        if (parentId && !(await canWriteFolder(req.user, parentId))) {
+            return res.status(403).json({ message: 'You cannot create folders here' });
         }
 
         const folder = await prisma.folder.create({

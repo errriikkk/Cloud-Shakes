@@ -39,11 +39,8 @@ export const csrfProtection = (req: Request, res: Response, next: NextFunction) 
 
     if (!csrfTokenFromHeader || !csrfTokenFromCookie) {
         console.warn(`[CSRF] Missing token. Header: ${!!csrfTokenFromHeader}, Cookie: ${!!csrfTokenFromCookie}, Path: ${req.path}`);
-        console.warn(`[CSRF] Debug - All cookies:`, req.cookies);
-        console.warn(`[CSRF] Debug - Raw cookie header:`, req.headers.cookie);
         return res.status(403).json({
-            message: 'CSRF token missing',
-            debug: { header: !!csrfTokenFromHeader, cookie: !!csrfTokenFromCookie }
+            message: 'CSRF token missing'
         });
     }
 
@@ -58,13 +55,11 @@ export const csrfProtection = (req: Request, res: Response, next: NextFunction) 
 
         if (headerBuf.length !== cookieBuf.length) {
             console.warn(`[CSRF] Token length mismatch. Header: ${headerBuf.length}, Cookie: ${cookieBuf.length}, Path: ${req.path}`);
-            console.warn(`[CSRF] Debug - Header token (first 10 chars): ${normalizedHeader.substring(0, 10)}..., Cookie token (first 10 chars): ${normalizedCookie.substring(0, 10)}...`);
             return res.status(403).json({ message: 'Invalid CSRF token' });
         }
 
         if (!timingSafeEqual(headerBuf, cookieBuf)) {
             console.warn(`[CSRF] Token mismatch. Path: ${req.path}, Header length: ${headerBuf.length}, Cookie length: ${cookieBuf.length}`);
-            console.warn(`[CSRF] Debug - Header token (first 20 chars): ${normalizedHeader.substring(0, 20)}..., Cookie token (first 20 chars): ${normalizedCookie.substring(0, 20)}...`);
             return res.status(403).json({ message: 'Invalid CSRF token' });
         }
     } catch (err) {
@@ -122,8 +117,7 @@ export const csrfProtectionLinks = (req: Request, res: Response, next: NextFunct
     if (!csrfTokenFromHeader || !csrfTokenFromCookie) {
         console.warn(`[CSRF] Missing token. Header: ${!!csrfTokenFromHeader}, Cookie: ${!!csrfTokenFromCookie}, Path: ${req.path}`);
         return res.status(403).json({
-            message: 'CSRF token missing',
-            debug: { header: !!csrfTokenFromHeader, cookie: !!csrfTokenFromCookie }
+            message: 'CSRF token missing'
         });
     }
 

@@ -1,4 +1,5 @@
 import express from 'express';
+import { safeObjectSuffix } from '../utils/fileAccess';
 import busboy from 'busboy';
 import prisma from '../config/db';
 import { minioClient, BUCKET_NAME } from '../utils/storage';
@@ -130,7 +131,7 @@ router.post('/upload', protect, async (req: AuthRequest, res, next) => {
         fileUploaded = true;
         
         try {
-            const storedName = `${safeUuid()}-${originalName}`;
+            const storedName = `${safeUuid()}-${safeObjectSuffix(originalName)}`;
             const tempDir = '/tmp/shakes-sync-uploads';
             await fs.promises.mkdir(tempDir, { recursive: true });
             const tempPath = path.join(tempDir, storedName);

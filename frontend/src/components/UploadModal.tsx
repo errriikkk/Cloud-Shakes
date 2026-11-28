@@ -1,15 +1,14 @@
-import { useState, useRef, useCallback, useEffect } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { Upload, X, File as FileIcon, CheckCircle, CloudUpload, Folder as FolderIcon, AlertCircle } from "lucide-react";
+import { useState, useRef, useCallback, useEffect, useMemo } from "react";
+import { X, File as FileIcon, CloudUpload, FolderUp, FilePlus2, AlertTriangle, Folder } from "lucide-react";
+import axios from "axios";
 import { Button } from "./ui/Button";
-import { Modal, ModalFooter } from "./ui/Modal";
+import { Modal } from "./ui/Modal";
 import { cn } from "@/lib/utils";
 import { scanItems, ScannedFile } from "@/lib/fileScanner";
 import { useUploads } from "@/context/UploadContext";
 import { useTranslation } from "@/lib/i18n";
-import axios from "axios";
 import { API_ENDPOINTS } from "@/lib/api";
-import { ConfirmModal } from "./ConfirmModal";
+import { formatBytes } from "./UploadProgress";
 
 interface UploadModalProps {
     isOpen: boolean;
@@ -19,253 +18,241 @@ interface UploadModalProps {
     initialFiles?: (File | ScannedFile)[] | null;
 }
 
+const toScanned = (f: File | ScannedFile): ScannedFile => ('file' in f ? f : { file: f, path: '' });
+const keyOf = (s: ScannedFile) => `${s.path}/${s.file.name}:${s.file.size}:${s.file.lastModified}`;
+
+/** "report.pdf" -> "report (2).pdf", skipping names already taken. */
+function uniqueName(name: string, taken: Set<string>): string {
+    const dot = name.lastIndexOf('.');
+    const base = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : '';
+    for (let i = 2; i < 10000; i++) {
+        const candidate = `${base} (${i})${ext}`;
+        if (!taken.has(candidate)) return candidate;
+    }
+    return `${base} (${Date.now()})${ext}`;
+}
+
 export function UploadModal({ isOpen, onClose, currentFolderId, initialFiles }: UploadModalProps) {
-    const [files, setFiles] = useState<(File | ScannedFile)[]>([]);
+    const [items, setItems] = useState<ScannedFile[]>([]);
     const [dragActive, setDragActive] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const folderInputRef = useRef<HTMLInputElement>(null);
     const { addUploads } = useUploads();
-    const { t } = useTranslation();
-    const [existingFiles, setExistingFiles] = useState<{name: string, id: string}[]>([]);
-    const [showConfirmModal, setShowConfirmModal] = useState(false);
-    const [pendingFiles, setPendingFiles] = useState<ScannedFile[]>([]);
-    const [conflictingNames, setConflictingNames] = useState<string[]>([]);
-    const [replacing, setReplacing] = useState(false);
+    const { locale } = useTranslation();
+    const es = locale !== 'en';
+    const [existing, setExisting] = useState<Map<string, string>>(new Map()); // name -> id (current folder)
+    const [conflicts, setConflicts] = useState<string[] | null>(null);
 
+    // Names already present in the destination folder (top level only).
     useEffect(() => {
-        if (isOpen) {
-            fetchExistingFiles();
-        }
+        if (!isOpen) return;
+        let alive = true;
+        (async () => {
+            const map = new Map<string, string>();
+            try {
+                for (let page = 1; page <= 20; page++) {
+                    const res = await axios.get(API_ENDPOINTS.FILES.BASE, {
+                        params: { folderId: currentFolderId || undefined, page, limit: 100 },
+                        withCredentials: true,
+                    });
+                    const list = res.data?.data || [];
+                    for (const f of list) map.set(f.originalName, f.id);
+                    if (!res.data?.pagination || page >= res.data.pagination.totalPages) break;
+                }
+            } catch { /* no collision check if this fails */ }
+            if (alive) setExisting(map);
+        })();
+        return () => { alive = false; };
     }, [isOpen, currentFolderId]);
 
-    const fetchExistingFiles = async () => {
-        try {
-            const params: any = {};
-            if (currentFolderId) params.folder = currentFolderId;
-            
-            const res = await axios.get(API_ENDPOINTS.FILES.BASE, { 
-                params,
-                withCredentials: true 
-            });
-            
-            const files = res.data.data || res.data || [];
-            setExistingFiles(files.map((f: any) => ({ name: f.originalName, id: f.id })));
-        } catch (err) {
-            console.error("Error fetching existing files:", err);
-            // We don't block the user if this fails, just proceed without collision check
-            setExistingFiles([]);
-        }
-    };
-
     useEffect(() => {
-        if (initialFiles && initialFiles.length > 0) {
-            setFiles(initialFiles);
-        }
+        if (initialFiles && initialFiles.length > 0) setItems(initialFiles.map(toScanned));
     }, [initialFiles]);
 
-    const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        if (e.target.files && e.target.files.length > 0) {
-            setFiles(Array.from(e.target.files));
+    useEffect(() => { if (!isOpen) { setConflicts(null); } }, [isOpen]);
+
+    const addItems = useCallback((incoming: ScannedFile[]) => {
+        setItems(prev => {
+            const seen = new Set(prev.map(keyOf));
+            return [...prev, ...incoming.filter(i => !seen.has(keyOf(i)))];
+        });
+    }, []);
+
+    const onPickFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
+        if (e.target.files?.length) addItems(Array.from(e.target.files).map(f => ({ file: f, path: '' })));
+        e.target.value = '';
+    };
+
+    const onPickFolder = (e: React.ChangeEvent<HTMLInputElement>) => {
+        if (e.target.files?.length) {
+            addItems(Array.from(e.target.files).map(f => {
+                const rel = (f as any).webkitRelativePath as string || f.name;
+                return { file: f, path: rel.split('/').slice(0, -1).join('/') };
+            }));
         }
+        e.target.value = '';
     };
 
     const handleDrag = useCallback((e: React.DragEvent) => {
         e.preventDefault();
         e.stopPropagation();
-        if (e.type === "dragenter" || e.type === "dragover") {
-            setDragActive(true);
-        } else if (e.type === "dragleave") {
-            setDragActive(false);
-        }
+        if (e.type === "dragenter" || e.type === "dragover") setDragActive(true);
+        else if (e.type === "dragleave" && e.currentTarget === e.target) setDragActive(false);
     }, []);
 
     const handleDrop = useCallback(async (e: React.DragEvent) => {
         e.preventDefault();
         e.stopPropagation();
         setDragActive(false);
-        if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
-            const items = await scanItems(e.dataTransfer.items);
-            setFiles(items);
-        } else if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-            setFiles(Array.from(e.dataTransfer.files));
-        }
-    }, []);
+        if (e.dataTransfer.items?.length) addItems(await scanItems(e.dataTransfer.items));
+        else if (e.dataTransfer.files?.length) addItems(Array.from(e.dataTransfer.files).map(f => ({ file: f, path: '' })));
+    }, [addItems]);
 
-    const handleUploadClick = () => {
-        if (files.length === 0) return;
+    const totals = useMemo(() => ({
+        size: items.reduce((a, i) => a + i.file.size, 0),
+        folders: new Set(items.filter(i => i.path).map(i => i.path.split('/')[0])).size,
+    }), [items]);
 
-        // Transform any plain File objects into ScannedFile format for the context
-        const normalizedFiles: ScannedFile[] = files.map(f => {
-            if ('path' in f) return f;
-            return { file: f, path: "" };
-        });
-
-        // Check for collisions
-        const collisions = normalizedFiles.filter(f => 
-            existingFiles.some(ef => ef.name === f.file.name)
-        ).map(f => f.file.name);
-
-        if (collisions.length > 0) {
-            setConflictingNames(collisions);
-            setPendingFiles(normalizedFiles);
-            setShowConfirmModal(true);
-        } else {
-            processUpload(normalizedFiles);
-        }
+    const start = (list: ScannedFile[]) => {
+        addUploads(list, currentFolderId);
+        setItems([]);
+        setConflicts(null);
+        onClose();
     };
 
-    const processUpload = async (filesToUpload: ScannedFile[]) => {
-        try {
-            if (conflictingNames.length > 0) {
-                setReplacing(true);
-                // Get IDs of files to delete
-                const idsToDelete = existingFiles
-                    .filter(ef => conflictingNames.includes(ef.name))
-                    .map(ef => ef.id);
-                
-                // Delete existing files in parallel
-                await Promise.all(idsToDelete.map(id => 
-                    axios.delete(API_ENDPOINTS.FILES.DELETE(id), { withCredentials: true })
-                ));
-            }
-
-            addUploads(filesToUpload, currentFolderId);
-            onClose();
-            setFiles([]);
-            setShowConfirmModal(false);
-        } catch (err) {
-            console.error("Error during replacement:", err);
-        } finally {
-            setReplacing(false);
-        }
+    const handleUpload = () => {
+        if (!items.length) return;
+        // Only top-level files can collide with files in the current folder; files inside
+        // dropped folders go into (new) subfolders.
+        const clash = items.filter(i => !i.path && existing.has(i.file.name)).map(i => i.file.name);
+        if (clash.length) setConflicts(Array.from(new Set(clash)));
+        else start(items);
     };
 
-    const removeFile = (index: number) => {
-        setFiles(prev => prev.filter((_, i) => i !== index));
-    };
-
-    const clearFiles = () => {
-        setFiles([]);
-    };
-
-    const formatSize = (bytes: number) => {
-        if (bytes < 1024) return `${bytes} B`;
-        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-        return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
-    };
-
-    const getFileName = (item: File | ScannedFile) => {
-        return 'file' in item ? item.file.name : item.name;
-    };
-
-    const getFileSize = (item: File | ScannedFile) => {
-        return 'file' in item ? item.file.size : item.size;
+    const resolve = (mode: 'replace' | 'keep') => {
+        const taken = new Set([...existing.keys(), ...items.filter(i => !i.path).map(i => i.file.name)]);
+        start(items.map(i => {
+            if (i.path || !existing.has(i.file.name)) return i;
+            if (mode === 'replace') return { ...i, replaceFileId: existing.get(i.file.name) };
+            const name = uniqueName(i.file.name, taken);
+            taken.add(name);
+            return { ...i, name };
+        }));
     };
 
     return (
-        <Modal isOpen={isOpen} onClose={onClose} title={t("upload.modal.title")} width="max-w-xl">
-            <div className="space-y-4">
-                <div
-                    className={cn(
-                        "border-2 border-dashed rounded-[2rem] p-10 flex flex-col items-center justify-center transition-all cursor-pointer",
-                        dragActive
-                            ? "border-primary/50 bg-primary/5 shadow-inner shadow-primary/5"
-                            : files.length > 0
-                                ? "border-primary/20 bg-muted/30"
-                                : "border-border/60 hover:border-primary/40 hover:bg-muted/30"
-                    )}
-                    onClick={() => fileInputRef.current?.click()}
-                    onDragEnter={handleDrag}
-                    onDragLeave={handleDrag}
-                    onDragOver={handleDrag}
-                    onDrop={handleDrop}
-                >
-                    <input
-                        type="file"
-                        ref={fileInputRef}
-                        className="hidden"
-                        onChange={handleFileChange}
-                        multiple
-                    />
+        <Modal isOpen={isOpen} onClose={onClose} title={es ? 'Subir archivos' : 'Upload files'} width="max-w-xl">
+            <input type="file" ref={fileInputRef} className="hidden" onChange={onPickFiles} multiple />
+            <input type="file" ref={folderInputRef} className="hidden" onChange={onPickFolder} {...({ webkitdirectory: '', directory: '' } as any)} />
 
-                    {files.length > 0 ? (
-                        <div className="text-left w-full max-h-[300px] overflow-y-auto px-4 custom-scrollbar">
-                            <div className="flex items-center justify-between mb-4 border-b border-border/40 pb-2">
-                                <div className="flex items-center gap-2">
-                                    <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">{t("upload.modal.selectedItems")}</span>
-                                    <span className="text-[10px] font-bold text-primary bg-primary/10 px-2 py-0.5 rounded-full">{files.length}</span>
-                                </div>
-                                <button
-                                    onClick={(e) => { e.stopPropagation(); clearFiles(); }}
-                                    className="text-[10px] font-bold text-red-500 hover:text-red-600 transition-colors uppercase tracking-widest px-2 py-1 rounded-lg hover:bg-red-50"
-                                >
-                                    {t("upload.modal.clearFiles")}
-                                </button>
-                            </div>
-                            <div className="space-y-2">
-                                {files.slice(0, 50).map((f, idx) => (
-                                    <div key={idx} className="group/item flex items-center gap-3 p-2.5 rounded-xl border border-border/40 bg-background/40 hover:border-primary/20 transition-all">
-                                        <FileIcon className="w-4 h-4 shrink-0 text-muted-foreground" />
-                                        <div className="min-w-0 flex-1">
-                                            <p className="text-[11px] font-bold text-foreground truncate">{getFileName(f)}</p>
-                                            <p className="text-[9px] text-muted-foreground font-medium">
-                                                {formatSize(getFileSize(f))}
-                                                {'path' in f && f.path && <span className="ml-2 italic opacity-60">{t("upload.modal.inPath").replace("{path}", f.path)}</span>}
-                                            </p>
-                                        </div>
-                                        <button
-                                            onClick={(e) => { e.stopPropagation(); removeFile(idx); }}
-                                            className="p-1.5 opacity-0 group-hover/item:opacity-100 text-muted-foreground hover:text-red-500 transition-all rounded-lg hover:bg-red-50"
-                                            title={t("common.remove")}
-                                        >
-                                            <X className="w-3.5 h-3.5" />
-                                        </button>
-                                    </div>
-                                ))}
-                                {files.length > 50 && (
-                                    <p className="text-[10px] text-center text-muted-foreground py-2 italic">{t("upload.modal.moreFiles").replace("{count}", (files.length - 50).toString())}</p>
-                                )}
-                            </div>
+            {conflicts ? (
+                <div className="space-y-4">
+                    <div className="flex items-start gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-600 flex items-center justify-center shrink-0"><AlertTriangle className="w-5 h-5" /></div>
+                        <div className="min-w-0">
+                            <p className="font-semibold text-foreground">
+                                {es ? `${conflicts.length === 1 ? 'Ya existe un archivo' : `Ya existen ${conflicts.length} archivos`} con el mismo nombre`
+                                    : `${conflicts.length} file${conflicts.length === 1 ? '' : 's'} already exist${conflicts.length === 1 ? 's' : ''}`}
+                            </p>
+                            <ul className="mt-2 text-sm text-muted-foreground max-h-32 overflow-y-auto space-y-0.5">
+                                {conflicts.slice(0, 20).map(n => <li key={n} className="truncate">· {n}</li>)}
+                                {conflicts.length > 20 && <li>… +{conflicts.length - 20}</li>}
+                            </ul>
                         </div>
-                    ) : (
-                        <div className="text-center">
-                            <div className="w-12 h-12 bg-primary/10 rounded-2xl flex items-center justify-center mx-auto mb-4 border border-primary/10 text-primary">
-                                <CloudUpload className="w-7 h-7" />
-                            </div>
-                            <p className="text-sm text-foreground font-bold">{t("upload.modal.dragDrop")}</p>
-                            <p className="text-xs text-muted-foreground mt-1 font-medium italic">{t("upload.modal.clickBrowse")}</p>
-                        </div>
-                    )}
+                    </div>
+                    <div className="grid gap-2">
+                        <button onClick={() => resolve('keep')} className="text-left rounded-xl border border-border/60 p-3 hover:bg-muted/40">
+                            <p className="text-sm font-medium">{es ? 'Mantener ambos' : 'Keep both'}</p>
+                            <p className="text-xs text-muted-foreground">{es ? 'Los nuevos se guardan como “nombre (2)”.' : 'New files are saved as “name (2)”.'}</p>
+                        </button>
+                        <button onClick={() => resolve('replace')} className="text-left rounded-xl border border-border/60 p-3 hover:bg-muted/40">
+                            <p className="text-sm font-medium">{es ? 'Reemplazar' : 'Replace'}</p>
+                            <p className="text-xs text-muted-foreground">{es ? 'El archivo anterior se elimina cuando el nuevo termine de subirse.' : 'The old file is removed once the new one has finished uploading.'}</p>
+                        </button>
+                    </div>
+                    <div className="flex justify-end">
+                        <Button variant="ghost" onClick={() => setConflicts(null)}>{es ? 'Volver' : 'Back'}</Button>
+                    </div>
                 </div>
-
-                <div className="bg-primary/5 border border-primary/10 rounded-2xl p-4 flex gap-3">
-                    <AlertCircle className="w-5 h-5 text-primary shrink-0" />
-                    <p className="text-[11px] text-primary/80 font-medium leading-relaxed">
-                        {t("upload.modal.note")}
-                    </p>
-                </div>
-
-                <ModalFooter center>
-                    <Button variant="ghost" onClick={onClose}>{t("common.cancel")}</Button>
-                    <Button
-                        onClick={handleUploadClick}
-                        disabled={files.length === 0}
-                        variant="premium"
+            ) : (
+                <div className="space-y-4">
+                    <div
+                        className={cn(
+                            "border-2 border-dashed rounded-2xl transition-colors",
+                            dragActive ? "border-primary bg-primary/5" : "border-border/70 hover:border-primary/40",
+                            items.length ? "p-3" : "p-10"
+                        )}
+                        onDragEnter={handleDrag}
+                        onDragLeave={handleDrag}
+                        onDragOver={handleDrag}
+                        onDrop={handleDrop}
                     >
-                        {t("upload.modal.start").replace("{count}", files.length.toString())}
-                    </Button>
-                </ModalFooter>
-            </div>
-            <ConfirmModal
-                isOpen={showConfirmModal}
-                onClose={() => setShowConfirmModal(false)}
-                onConfirm={() => processUpload(pendingFiles)}
-                title={t("upload.modal.collisionTitle") || "Archivo Existente"}
-                message={`${t("upload.modal.collisionMessage") || "Los siguientes archivos ya existen en esta carpeta. ¿Deseas reemplazarlos?"} \n\n ${conflictingNames.join(", ")}`}
-                type="warning"
-                confirmText={t("common.replace") || "Reemplazar"}
-                cancelText={t("common.cancel") || "Cancelar"}
-                isLoading={replacing}
-            />
+                        {items.length === 0 ? (
+                            <div className="text-center">
+                                <div className="w-12 h-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mx-auto mb-3"><CloudUpload className="w-6 h-6" /></div>
+                                <p className="text-sm font-medium text-foreground">{es ? 'Arrastra archivos o carpetas aquí' : 'Drag files or folders here'}</p>
+                                <p className="text-xs text-muted-foreground mt-1">{es ? 'Sin límite de tamaño por archivo · subida en paralelo y con reintentos' : 'No per-file size limit · parallel, resumable parts'}</p>
+                                <div className="flex flex-wrap justify-center gap-2 mt-5">
+                                    <Button type="button" variant="outline" className="rounded-lg" onClick={() => fileInputRef.current?.click()}>
+                                        <FilePlus2 className="w-4 h-4 mr-1.5" /> {es ? 'Elegir archivos' : 'Choose files'}
+                                    </Button>
+                                    <Button type="button" variant="outline" className="rounded-lg" onClick={() => folderInputRef.current?.click()}>
+                                        <FolderUp className="w-4 h-4 mr-1.5" /> {es ? 'Elegir carpeta' : 'Choose folder'}
+                                    </Button>
+                                </div>
+                            </div>
+                        ) : (
+                            <div>
+                                <div className="flex items-center justify-between px-1 pb-2">
+                                    <p className="text-xs text-muted-foreground">
+                                        <span className="font-medium text-foreground">{items.length}</span> {es ? (items.length === 1 ? 'archivo' : 'archivos') : 'files'}
+                                        {totals.folders > 0 && <> · {totals.folders} {es ? (totals.folders === 1 ? 'carpeta' : 'carpetas') : 'folders'}</>}
+                                        {' · '}{formatBytes(totals.size)}
+                                    </p>
+                                    <div className="flex items-center gap-1">
+                                        <button onClick={() => fileInputRef.current?.click()} className="text-xs font-medium text-primary px-2 py-1 rounded-md hover:bg-primary/10">{es ? '+ Archivos' : '+ Files'}</button>
+                                        <button onClick={() => folderInputRef.current?.click()} className="text-xs font-medium text-primary px-2 py-1 rounded-md hover:bg-primary/10">{es ? '+ Carpeta' : '+ Folder'}</button>
+                                        <button onClick={() => setItems([])} className="text-xs font-medium text-muted-foreground px-2 py-1 rounded-md hover:bg-muted">{es ? 'Vaciar' : 'Clear'}</button>
+                                    </div>
+                                </div>
+                                <ul className="max-h-[300px] overflow-y-auto custom-scrollbar divide-y divide-border/40 rounded-xl border border-border/50 bg-background">
+                                    {items.slice(0, 200).map((it) => (
+                                        <li key={keyOf(it)} className="group flex items-center gap-3 px-3 py-2">
+                                            <FileIcon className="w-4 h-4 shrink-0 text-muted-foreground" />
+                                            <div className="min-w-0 flex-1">
+                                                <p className="text-sm text-foreground truncate">{it.file.name}</p>
+                                                <p className="text-[11px] text-muted-foreground truncate flex items-center gap-1">
+                                                    {formatBytes(it.file.size)}
+                                                    {it.path && <><span>·</span><Folder className="w-3 h-3" />{it.path}</>}
+                                                    {!it.path && existing.has(it.file.name) && <span className="text-amber-600">· {es ? 'ya existe' : 'exists'}</span>}
+                                                </p>
+                                            </div>
+                                            <button
+                                                onClick={() => setItems(prev => prev.filter(p => keyOf(p) !== keyOf(it)))}
+                                                className="p-1.5 rounded-md text-muted-foreground hover:text-red-600 hover:bg-red-500/10 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
+                                                aria-label={es ? 'Quitar' : 'Remove'}
+                                            >
+                                                <X className="w-3.5 h-3.5" />
+                                            </button>
+                                        </li>
+                                    ))}
+                                    {items.length > 200 && (
+                                        <li className="px-3 py-2 text-xs text-center text-muted-foreground">+{items.length - 200} {es ? 'más' : 'more'}</li>
+                                    )}
+                                </ul>
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+                        <Button variant="ghost" className="rounded-lg" onClick={onClose}>{es ? 'Cancelar' : 'Cancel'}</Button>
+                        <Button className="rounded-lg px-6" onClick={handleUpload} disabled={!items.length}>
+                            {es ? `Subir ${items.length || ''}`.trim() : `Upload ${items.length || ''}`.trim()}
+                        </Button>
+                    </div>
+                </div>
+            )}
         </Modal>
     );
 }

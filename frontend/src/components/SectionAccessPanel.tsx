@@ -1,14 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { usePathname } from "next/navigation";
-import { Shield, Check, X, Info, Sparkles } from "lucide-react";
+import { Shield, Check, X, Info } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useTranslation } from "@/lib/i18n";
 import { Modal } from "@/components/ui/Modal";
-import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/utils";
-import { motion } from "framer-motion";
 
 type AccessItem = {
   permission: string;
@@ -176,142 +174,103 @@ function getSectionAccess(sectionKey: string): SectionAccess | null {
   return sections[sectionKey] || null;
 }
 
-export function SectionAccessPanel({ embedded = false }: { embedded?: boolean }) {
+export function useRoleLabel() {
   const { user } = useAuth();
-  const pathname = usePathname();
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-
-  const sectionKey = useMemo(() => sectionFromPath(pathname), [pathname]);
-  const section = useMemo(() => getSectionAccess(sectionKey), [sectionKey]);
-
-  const roleLabel = useMemo(() => {
+  return useMemo(() => {
     if (!user) return "";
-    if (user.isAdmin) return "Admin";
+    if (user.isAdmin) return "Administrador";
     const roles = user.roles || [];
     return roles.length ? roles.join(", ") : "Usuario";
   }, [user]);
+}
 
-  const accessItems = useMemo(() => {
+/** "What can I do in this section" dialog. Opened from the user menu in the sidebar. */
+export function AccessDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { user } = useAuth();
+  const pathname = usePathname();
+  const { t } = useTranslation();
+  const roleLabel = useRoleLabel();
+  const section = useMemo(() => getSectionAccess(sectionFromPath(pathname)), [pathname]);
+
+  const items = useMemo(() => {
     if (!user || !section) return [];
     const perms = new Set(user.permissions || []);
-    return section.items.map((it) => {
-      const granted = user.isAdmin || perms.has(it.permission);
-      const label =
-        it.label ||
-        (t(`permissions.labels.${it.permission}`) as string) ||
-        it.permission;
-      return { ...it, granted, label };
-    });
+    return section.items
+      .map((it) => {
+        const translated = t(`permissions.labels.${it.permission}`) as string;
+        const label = it.label || (translated && translated !== `permissions.labels.${it.permission}` ? translated : it.permission.replace(/_/g, " "));
+        return { ...it, granted: !!user.isAdmin || perms.has(it.permission), label };
+      })
+      .sort((a, b) => Number(b.granted) - Number(a.granted));
   }, [user, section, t]);
 
-  // If section has no meaningful items, still show the panel (role info + explanation).
   if (!user) return null;
+  const granted = items.filter((i) => i.granted).length;
+  const pct = items.length ? Math.round((granted / items.length) * 100) : 100;
 
   return (
-    <>
-      <motion.div
-        initial={{ opacity: 0, y: 14, scale: 0.96 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ duration: 0.25 }}
-        className={cn(
-          "z-[90] flex flex-col items-end gap-2",
-          embedded
-            ? "sticky top-3 ml-auto w-fit"
-            : "fixed right-4 bottom-32 lg:bottom-24"
-        )}
-        data-marquee-ignore="true"
-      >
-        <Button
-          variant="secondary"
-          className={cn(
-            "border border-border/60 backdrop-blur bg-background/90 h-11 px-4",
-            embedded ? "rounded-xl shadow-sm" : "rounded-full shadow-xl"
-          )}
-          onClick={() => setOpen(true)}
-        >
-          <Shield className="w-4 h-4 mr-2" />
-          Acceso y rol
-          <Sparkles className="w-4 h-4 ml-2 opacity-70" />
-        </Button>
-      </motion.div>
-
-      <Modal
-        isOpen={open}
-        onClose={() => setOpen(false)}
-        title="Tu acceso en esta sección"
-        width="max-w-lg"
-      >
-        <div className="space-y-5">
-          <div className="rounded-2xl border border-border/60 bg-muted/20 p-4">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
-                <Info className="w-5 h-5 text-primary" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-foreground leading-tight">
-                  Sección: <span className="font-extrabold">{section?.title || "Dashboard"}</span>
-                </p>
-                <p className="text-xs text-muted-foreground mt-1">
-                  Rol: <span className="font-semibold text-foreground">{roleLabel}</span>
-                </p>
-                <p className="text-xs text-muted-foreground mt-1">
-                  Esto se calcula a partir de tus permisos actuales. Si algo no cuadra, pide al admin que revise tu rol.
-                </p>
-              </div>
-            </div>
+    <Modal isOpen={open} onClose={onClose} title={`Tu acceso en ${section?.title || "esta sección"}`} width="max-w-lg">
+      <div className="space-y-5">
+        <div className="flex items-center gap-4 rounded-xl border border-border/60 bg-muted/20 p-4">
+          <div className="relative w-14 h-14 shrink-0">
+            <svg viewBox="0 0 36 36" className="w-14 h-14 -rotate-90">
+              <circle cx="18" cy="18" r="15.5" fill="none" className="stroke-muted" strokeWidth="3.5" />
+              <circle cx="18" cy="18" r="15.5" fill="none" className="stroke-primary" strokeWidth="3.5" strokeLinecap="round"
+                strokeDasharray={`${(pct / 100) * 97.4} 97.4`} />
+            </svg>
+            <span className="absolute inset-0 flex items-center justify-center text-xs font-semibold tabular-nums">{pct}%</span>
           </div>
-
-          {accessItems.length > 0 ? (
-            <div className="space-y-2">
-              <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest px-1">
-                Permisos relevantes
-              </p>
-              <div className="divide-y divide-border/40 rounded-2xl border border-border/60 overflow-hidden">
-                {accessItems.map((it) => (
-                  <div
-                    key={it.permission}
-                    className={cn(
-                      "flex items-center justify-between gap-3 px-4 py-3",
-                      it.granted ? "bg-green-500/5" : "bg-red-500/5"
-                    )}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-foreground truncate">{it.label}</p>
-                      <p className="text-[11px] text-muted-foreground font-mono truncate">{it.permission}</p>
-                      {it.description ? (
-                        <p className="text-[11px] text-muted-foreground mt-0.5">{it.description}</p>
-                      ) : null}
-                    </div>
-                    <div
-                      className={cn(
-                        "w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border",
-                        it.granted
-                          ? "bg-green-500/10 text-green-600 border-green-500/20"
-                          : "bg-red-500/10 text-red-600 border-red-500/20"
-                      )}
-                      title={it.granted ? "Permitido" : "No permitido"}
-                    >
-                      {it.granted ? <Check className="w-5 h-5" /> : <X className="w-5 h-5" />}
-                    </div>
-                  </div>
-                ))}
-              </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-sm font-semibold text-foreground">{user.displayName || user.username}</span>
+              <RoleBadge />
             </div>
-          ) : (
-            <div className="text-sm text-muted-foreground">
-              No hay permisos específicos para mostrar en esta sección.
-            </div>
-          )}
-
-          <div className="pt-2 flex justify-end">
-            <Button variant="outline" className="rounded-xl" onClick={() => setOpen(false)}>
-              Cerrar
-            </Button>
+            <p className="text-xs text-muted-foreground mt-1">
+              {user.isAdmin
+                ? "Tienes acceso completo a todo el espacio de trabajo."
+                : items.length
+                  ? `Tienes ${granted} de ${items.length} permisos en esta sección. Si necesitas más, pídeselo a un administrador.`
+                  : "Esta sección no requiere permisos especiales."}
+            </p>
           </div>
         </div>
-      </Modal>
-    </>
+
+        {items.length > 0 && (
+          <ul className="rounded-xl border border-border/60 divide-y divide-border/50 overflow-hidden">
+            {items.map((it) => (
+              <li key={it.permission} className="flex items-center gap-3 px-4 py-2.5">
+                <span className={cn("w-6 h-6 rounded-full flex items-center justify-center shrink-0",
+                  it.granted ? "bg-emerald-500/10 text-emerald-600" : "bg-muted text-muted-foreground")}>
+                  {it.granted ? <Check className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5" />}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className={cn("text-sm truncate first-letter:uppercase", it.granted ? "text-foreground" : "text-muted-foreground")}>{it.label}</p>
+                  {it.description && <p className="text-[11px] text-muted-foreground">{it.description}</p>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="text-[11px] text-muted-foreground flex items-center gap-1.5"><Info className="w-3.5 h-3.5" /> Rol actual: {roleLabel}. Los permisos se gestionan en Ajustes → Equipo.</p>
+      </div>
+    </Modal>
   );
 }
 
+export function RoleBadge({ className }: { className?: string }) {
+  const { user } = useAuth();
+  const label = useRoleLabel();
+  if (!user) return null;
+  return (
+    <span className={cn("inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold leading-none",
+      user.isAdmin ? "bg-amber-500/15 text-amber-700 dark:text-amber-400" : "bg-primary/10 text-primary", className)}>
+      {user.isAdmin ? <Shield className="w-2.5 h-2.5" /> : null}
+      <span className="truncate max-w-[110px]">{label}</span>
+    </span>
+  );
+}
+
+/** @deprecated The floating button was replaced by the sidebar user menu. Kept for API compatibility. */
+export function SectionAccessPanel(_props: { embedded?: boolean }) {
+  return null;
+}

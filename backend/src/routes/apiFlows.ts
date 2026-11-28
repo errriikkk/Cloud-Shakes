@@ -1,7 +1,7 @@
 import express from 'express';
 import { z } from 'zod';
 import prisma from '../config/db';
-import { protect, AuthRequest } from '../middleware/authMiddleware';
+import { protect, requirePermission, AuthRequest } from '../middleware/authMiddleware';
 import { hashPassword, verifyPassword } from '../utils/auth';
 import crypto from 'crypto';
 
@@ -52,7 +52,7 @@ const generateApiKey = (): string => {
 // @route   GET /api/api-flows
 // @desc    List all API flows for the current user
 // @access  Private
-router.get('/', protect, async (req: AuthRequest, res, next) => {
+router.get('/', protect, requirePermission('view_api_builder'), async (req: AuthRequest, res, next) => {
     try {
         const flows = await prisma.apiFlow.findMany({
             where: { ownerId: req.user.id },
@@ -76,7 +76,7 @@ router.get('/', protect, async (req: AuthRequest, res, next) => {
 // @route   POST /api/api-flows
 // @desc    Create a new API flow
 // @access  Private
-router.post('/', protect, async (req: AuthRequest, res, next) => {
+router.post('/', protect, requirePermission('create_apis'), async (req: AuthRequest, res, next) => {
     try {
         const data = createApiFlowSchema.parse(req.body);
 
@@ -118,7 +118,7 @@ router.post('/', protect, async (req: AuthRequest, res, next) => {
 // @route   GET /api/api-flows/:id
 // @desc    Get a single API flow
 // @access  Private
-router.get('/:id', protect, async (req: AuthRequest, res, next) => {
+router.get('/:id', protect, requirePermission('view_api_builder'), async (req: AuthRequest, res, next) => {
     try {
         const flow = await prisma.apiFlow.findUnique({
             where: { id: req.params.id as string },
@@ -149,7 +149,7 @@ router.get('/:id', protect, async (req: AuthRequest, res, next) => {
 // @route   PUT /api/api-flows/:id
 // @desc    Update an API flow
 // @access  Private
-router.put('/:id', protect, async (req: AuthRequest, res, next) => {
+router.put('/:id', protect, requirePermission('edit_apis'), async (req: AuthRequest, res, next) => {
     try {
         const data = updateApiFlowSchema.parse(req.body);
 
@@ -186,6 +186,9 @@ router.put('/:id', protect, async (req: AuthRequest, res, next) => {
         }
 
         // Handle deployment
+        if (data.deployed && !req.user.isAdmin && !(req.user.permissions || []).includes('deploy_apis')) {
+            return res.status(403).json({ message: 'You do not have permission to deploy APIs' });
+        }
         if (data.deployed !== undefined) {
             updateData.deployed = data.deployed;
             if (data.deployed && !existing.apiKey) {
@@ -225,7 +228,7 @@ router.put('/:id', protect, async (req: AuthRequest, res, next) => {
 // @route   POST /api/api-flows/preview
 // @desc    Preview API flow execution (without deploying)
 // @access  Private
-router.post('/preview', protect, async (req: AuthRequest, res, next) => {
+router.post('/preview', protect, requirePermission('create_apis'), async (req: AuthRequest, res, next) => {
     try {
         const { blocks, selectedFiles, method } = req.body;
 
@@ -237,6 +240,7 @@ router.post('/preview', protect, async (req: AuthRequest, res, next) => {
         const { executeBlocks } = await import('./custom');
         
         const context = {
+            ownerId: req.user.id,
             selectedFiles: selectedFiles || [],
             requestBody: {},
             query: {},
@@ -268,7 +272,7 @@ router.post('/preview', protect, async (req: AuthRequest, res, next) => {
 // @route   DELETE /api/api-flows/:id
 // @desc    Delete an API flow
 // @access  Private
-router.delete('/:id', protect, async (req: AuthRequest, res, next) => {
+router.delete('/:id', protect, requirePermission('delete_apis'), async (req: AuthRequest, res, next) => {
     try {
         const flow = await prisma.apiFlow.findUnique({
             where: { id: req.params.id as string },

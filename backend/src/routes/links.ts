@@ -6,8 +6,8 @@ import { protect, requirePermission, AuthRequest } from '../middleware/authMiddl
 import { createActivity } from './activity';
 import { nanoid } from 'nanoid';
 import { hashPassword, verifyPassword } from '../utils/auth';
-import { ThrottledStream } from '../utils/throttle';
-import { minioClient, BUCKET_NAME } from '../utils/storage';
+import { issueLinkToken, verifyLinkToken } from '../utils/fileAccess';
+import { streamStoredFile } from '../utils/fileStream';
 
 const router = express.Router();
 
@@ -93,7 +93,7 @@ const verifyRateLimiter = rateLimit({
 /** Moderate limiter for public download/raw endpoints */
 const downloadRateLimiter = rateLimit({
     windowMs: 60 * 1000,  // 1 minute
-    max: 60,               // 60 requests per minute per IP
+    max: 600,              // range requests: a single video seek-heavy view can issue dozens
     standardHeaders: true,
     legacyHeaders: false,
     message: { message: 'Too many requests, please slow down' },
@@ -425,195 +425,94 @@ router.delete('/:id', protect, requirePermission('share_files'), async (req: Aut
     }
 });
 
+// ===========================================================================
+// PUBLIC ENDPOINTS
+//
+// Password-protected links: POST /:id/verify checks the password once and returns
+// a short-lived `token`. Every content endpoint (raw, download, folder contents)
+// requires `?t=<token>` for protected links. Passwords never travel in URLs.
+// ===========================================================================
+
+type PublicLink = {
+    id: string; type: string; password: string | null; expiresAt: Date | null;
+    isEmbed: boolean; directDownload: boolean; fileId: string | null; folderId: string | null; documentId: string | null;
+};
+
+async function findPublicLink(idOrSlug: string) {
+    if (!idOrSlug || idOrSlug.length > 100) return null;
+    return prisma.link.findFirst({
+        where: { OR: [{ id: idOrSlug }, { customSlug: idOrSlug }] },
+        include: { file: true, folder: true, document: true, creator: { select: { displayName: true, username: true } } },
+    });
+}
+
+const isExpired = (l: { expiresAt: Date | null }) => !!l.expiresAt && l.expiresAt < new Date();
+
+/** Access granted if the link has no password, or a valid token (or legacy ?password=) is presented. */
+async function hasLinkAccess(req: express.Request, link: PublicLink): Promise<boolean> {
+    if (!link.password) return true;
+    const token = (req.query.t as string) || (req.headers['x-link-token'] as string);
+    if (verifyLinkToken(token, link.id, link.password)) return true;
+    const legacy = req.query.password as string | undefined; // old embeds; discouraged
+    return !!legacy && (await verifyPassword(link.password, legacy));
+}
+
+/** True when `folderId` is `rootId` or one of its descendants. */
+async function isInsideFolder(folderId: string | null, rootId: string): Promise<boolean> {
+    let current = folderId;
+    for (let depth = 0; current && depth < 64; depth++) {
+        if (current === rootId) return true;
+        const f = await prisma.folder.findUnique({ where: { id: current }, select: { parentId: true } });
+        current = f?.parentId ?? null;
+    }
+    return false;
+}
+
+function countView(linkId: string) {
+    prisma.link.update({ where: { id: linkId }, data: { views: { increment: 1 } } })
+        .catch(err => console.error('[LINK] view count failed:', err?.message));
+}
+
+const fileSummary = (f: any) => f && ({
+    id: f.id, name: f.originalName, mimeType: sanitizeMimeType(f.mimeType), size: f.size?.toString?.() ?? String(f.size), createdAt: f.createdAt,
+});
+
 // ---------------------------------------------------------------------------
 // @route   OPTIONS /api/links/:id/raw
-// @desc    CORS preflight for raw endpoint
-// @access  Public
 // ---------------------------------------------------------------------------
-router.options('/:id/raw', (req, res) => {
+router.options(['/:id/raw', '/:id/files/:fileId/raw'], (req, res) => {
     setCorsHeaders(req, res);
     res.setHeader('Access-Control-Max-Age', '86400');
     res.status(204).end();
 });
 
 // ---------------------------------------------------------------------------
-// @route   GET /api/links/:id/raw
-// @desc    Stream raw file content (proxied, throttled)
-// @access  Public
-// NOTE: Handles both regular and embed links.
-//        Security fix: embed links still require password verification.
-// ---------------------------------------------------------------------------
-router.get('/:id/raw', downloadRateLimiter, async (req, res, next) => {
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    const linkId = req.params.id as string;
-
-    // Set CORS headers first
-    setCorsHeaders(req, res);
-
-    try {
-        const link = await prisma.link.findFirst({
-            where: { OR: [{ id: linkId }, { customSlug: linkId }] },
-            include: { file: true },
-        });
-
-        if (!link) return res.redirect(`${frontendUrl}/s/${linkId}`);
-        if (link.expiresAt && link.expiresAt < new Date()) return res.redirect(`${frontendUrl}/s/${linkId}`);
-        if (!link.file) return res.redirect(`${frontendUrl}/s/${linkId}`);
-
-        // Security fix: password check applies to ALL link types, including embeds.
-        // Embed links skip this only if they were created without a password.
-        if (link.password) {
-            const providedPassword = req.query.password as string;
-            if (!providedPassword) {
-                return res.redirect(`${frontendUrl}/s/${linkId}?require_password=true`);
-            }
-            const isValid = await verifyPassword(link.password, providedPassword);
-            if (!isValid) {
-                return res.redirect(`${frontendUrl}/s/${linkId}?require_password=true&error=invalid_password`);
-            }
-        }
-
-        const file = link.file as any;
-        const safeFilename = encodeURIComponent(file.originalName);
-
-        // Security fix: sanitize mimeType before serving
-        const safeMime = sanitizeMimeType(file.mimeType);
-
-        // Throttling
-        const downloadSpeedKB = parseInt(process.env.MAX_DOWNLOAD_SPEED || '0');
-        const downloadSpeedBytes = downloadSpeedKB * 1024;
-        const shouldThrottle = downloadSpeedBytes > 0;
-
-        // Verify file exists in MinIO before committing headers
-        try {
-            await minioClient.statObject(BUCKET_NAME, file.storedName);
-        } catch {
-            return res.redirect(`${frontendUrl}/s/${linkId}?error=file_unavailable`);
-        }
-
-        // Range requests (important for video/audio seeking in embeds)
-        const range = req.headers.range;
-        if (range && link.isEmbed) {
-            try {
-                const stat = await minioClient.statObject(BUCKET_NAME, file.storedName);
-                const fileSize = stat.size;
-                const parts = range.replace(/bytes=/, '').split('-');
-                const start = parseInt(parts[0], 10);
-                const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-                const chunksize = (end - start) + 1;
-
-                const dataStream = await minioClient.getPartialObject(BUCKET_NAME, file.storedName, start, chunksize);
-
-                res.writeHead(206, {
-                    'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-                    'Accept-Ranges': 'bytes',
-                    'Content-Length': chunksize,
-                    'Content-Type': safeMime,
-                    'Content-Disposition': 'inline',
-                    'X-Content-Type-Options': 'nosniff',
-                });
-
-                dataStream.on('error', (err: any) => {
-                    console.error('[EMBED RAW] Stream error:', err);
-                    res.end();
-                });
-                dataStream.pipe(res);
-                return;
-            } catch (minioErr) {
-                console.error('[EMBED RAW] Range request error:', minioErr);
-                // Fall through to regular streaming
-            }
-        }
-
-        // Regular streaming
-        let objectStream: any;
-        try {
-            objectStream = await minioClient.getObject(BUCKET_NAME, file.storedName);
-        } catch {
-            return res.redirect(`${frontendUrl}/s/${linkId}?error=file_unavailable`);
-        }
-
-        // Security fix: use sanitized mimeType
-        res.setHeader('Content-Type', safeMime);
-        res.setHeader('Content-Disposition', link.isEmbed ? 'inline' : `inline; filename="${safeFilename}"`);
-        res.setHeader('Cache-Control', 'public, max-age=3600');
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-
-        objectStream.on('error', (streamErr: any) => {
-            console.error('[RAW] Stream error for link:', streamErr);
-            if (!res.headersSent) {
-                try { res.status(500).json({ message: 'Error streaming file' }); } catch {}
-            }
-        });
-
-        res.on('error', (resErr: any) => {
-            console.error('[RAW] Response error:', resErr);
-        });
-
-        req.on('close', () => {
-            if (objectStream && typeof objectStream.destroy === 'function') {
-                objectStream.destroy();
-            }
-        });
-
-        // Increment view count only after successful auth (background, non-blocking)
-        prisma.link.update({
-            where: { id: link.id },
-            data: { views: { increment: 1 } },
-        }).catch(err => console.error('[RAW] Failed to increment view count:', err));
-
-        if (shouldThrottle) {
-            const throttledStream = new ThrottledStream(downloadSpeedBytes);
-            throttledStream.on('error', (throttleErr: any) => {
-                console.error('[RAW] Throttle stream error:', throttleErr);
-                if (!res.headersSent) {
-                    try { res.status(500).json({ message: 'Error streaming file' }); } catch {}
-                }
-            });
-            objectStream.pipe(throttledStream).pipe(res);
-        } else {
-            objectStream.pipe(res);
-        }
-    } catch (err: any) {
-        console.error('[RAW] General error:', err);
-        if (!res.headersSent) {
-            return res.redirect(`${frontendUrl}/s/${linkId}?error=file_unavailable`);
-        }
-        if (!res.writableEnded) res.end();
-    }
-});
-
-// ---------------------------------------------------------------------------
 // @route   GET /api/links/:id
-// @desc    Get link info (public) - supports files and folders
-// @access  Public
+// @desc    Public link metadata (no content). Enough to render the share page.
 // ---------------------------------------------------------------------------
 router.get('/:id', publicInfoRateLimiter, async (req, res, next) => {
     try {
-        const link = await prisma.link.findFirst({
-            where: { OR: [{ id: req.params.id as string }, { customSlug: req.params.id as string }] },
-            include: { file: true, folder: true },
-        });
-
+        const link = await findPublicLink(req.params.id as string);
         if (!link) return res.status(404).json({ message: 'Link not found' });
+        if (isExpired(link)) return res.status(410).json({ message: 'Link expired' });
 
-        // Security fix: unified 404 for expired links to avoid state enumeration.
-        // Use 410 only if you want to communicate expiry — but that leaks info.
-        // Keeping 410 here as it was in the original (acceptable trade-off).
-        if (link.expiresAt && link.expiresAt < new Date()) {
-            return res.status(410).json({ message: 'Link expired' });
-        }
-
+        const locked = !!link.password;
+        res.setHeader('Cache-Control', 'no-store');
         res.json({
             id: link.id,
             type: link.type,
-            isPasswordProtected: !!link.password,
-            fileName: link.file?.originalName,
-            mimeType: sanitizeMimeType(link.file?.mimeType),
-            folderName: link.folder?.name,
+            isPasswordProtected: locked,
             expiresAt: link.expiresAt,
             directDownload: link.directDownload,
             isEmbed: link.isEmbed,
+            createdAt: link.createdAt,
+            sharedBy: link.creator?.displayName || link.creator?.username || null,
+            // Name/type/size are shown on the lock screen as well, like most share services.
+            fileName: link.file?.originalName,
+            mimeType: link.file ? sanitizeMimeType(link.file.mimeType) : undefined,
+            size: link.file ? link.file.size.toString() : undefined,
+            folderName: link.folder?.name,
+            documentTitle: link.document?.title,
         });
     } catch (err) {
         next(err);
@@ -622,119 +521,182 @@ router.get('/:id', publicInfoRateLimiter, async (req, res, next) => {
 
 // ---------------------------------------------------------------------------
 // @route   POST /api/links/:id/verify
-// @desc    Verify password and get download path
-// @access  Public
+// @desc    Check password (if any). Returns an access token for protected links.
 // ---------------------------------------------------------------------------
 router.post('/:id/verify', verifyRateLimiter, async (req, res, next) => {
     try {
-        const { password } = req.body;
-
-        const link = await prisma.link.findFirst({
-            where: { OR: [{ id: req.params.id as string }, { customSlug: req.params.id as string }] },
-            include: { file: true, folder: true },
-        });
-
+        const link = await findPublicLink(req.params.id as string);
         if (!link) return res.status(404).json({ message: 'Link not found' });
-        if (link.expiresAt && link.expiresAt < new Date()) return res.status(410).json({ message: 'Link expired' });
+        if (isExpired(link)) return res.status(410).json({ message: 'Link expired' });
 
+        let token: string | undefined;
         if (link.password) {
+            const password = typeof req.body?.password === 'string' ? req.body.password : '';
             if (!password) return res.status(401).json({ message: 'Password required' });
-            const isValid = await verifyPassword(link.password, password);
-            if (!isValid) return res.status(401).json({ message: 'Invalid password' });
+            if (!(await verifyPassword(link.password, password))) return res.status(401).json({ message: 'Invalid password' });
+            token = issueLinkToken(link.id, link.password);
         }
+        countView(link.id);
 
-        // Increment view count only after successful verification
-        await prisma.link.update({
-            where: { id: link.id },
-            data: { views: { increment: 1 } },
-        });
-
+        const q = token ? `?t=${encodeURIComponent(token)}` : '';
         if (link.file) {
             return res.json({
                 type: 'file',
-                fileId: link.file.id,
-                linkId: link.id,
-                downloadPath: `/api/links/${req.params.id}/download`,
+                token,
+                file: fileSummary(link.file),
+                downloadUrl: `/api/links/${link.id}/download${q}`,
+                rawUrl: `/api/links/${link.id}/raw${q}`,
             });
         }
-
         if (link.folder) {
+            return res.json({ type: 'folder', token, folder: { id: link.folder.id, name: link.folder.name } });
+        }
+        if (link.document) {
             return res.json({
-                folder: { id: link.folder.id, name: link.folder.name },
-                type: 'folder',
+                type: 'document',
+                token,
+                document: { id: link.document.id, title: link.document.title, content: link.document.content, updatedAt: link.document.updatedAt },
             });
         }
-
         return res.status(404).json({ message: 'Resource not found' });
-    } catch (err: any) {
+    } catch (err) {
         next(err);
     }
 });
 
 // ---------------------------------------------------------------------------
-// @route   GET /api/links/:id/download
-// @desc    Stream file download for public links (no MinIO URL exposed)
-// @access  Public (secured by link id; password enforcement done at /verify)
+// @route   GET /api/links/:id/contents?folderId=
+// @desc    List a shared folder (or one of its subfolders)
 // ---------------------------------------------------------------------------
-router.get('/:id/download', downloadRateLimiter, async (req, res, next) => {
+router.get('/:id/contents', publicInfoRateLimiter, async (req, res, next) => {
     try {
-        const link = await prisma.link.findFirst({
-            where: { OR: [{ id: req.params.id as string }, { customSlug: req.params.id as string }] },
-            include: { file: true },
-        });
+        const link = await findPublicLink(req.params.id as string);
+        if (!link || !link.folder) return res.status(404).json({ message: 'Link not found' });
+        if (isExpired(link)) return res.status(410).json({ message: 'Link expired' });
+        if (!(await hasLinkAccess(req, link))) return res.status(401).json({ message: 'Password required' });
 
-        if (!link || !link.file) return res.status(404).json({ message: 'Link not found' });
-        if (link.expiresAt && link.expiresAt < new Date()) return res.status(410).json({ message: 'Link expired' });
+        const rootId = link.folder.id;
+        const folderId = typeof req.query.folderId === 'string' && req.query.folderId ? req.query.folderId : rootId;
+        if (!(await isInsideFolder(folderId, rootId))) return res.status(404).json({ message: 'Folder not found' });
 
-        const file = link.file as any;
-        const safeFilename = encodeURIComponent(file.originalName);
+        const [folder, folders, files] = await Promise.all([
+            prisma.folder.findUnique({ where: { id: folderId }, select: { id: true, name: true, parentId: true } }),
+            prisma.folder.findMany({ where: { parentId: folderId }, select: { id: true, name: true, createdAt: true }, orderBy: { name: 'asc' } }),
+            prisma.file.findMany({ where: { folderId }, orderBy: { originalName: 'asc' }, take: 2000 }),
+        ]);
 
-        // Security fix: sanitize mimeType
-        const safeMime = sanitizeMimeType(file.mimeType);
-
-        try {
-            const stat = await minioClient.statObject(BUCKET_NAME, file.storedName);
-            const fileSize = stat.size;
-            const range = req.headers.range;
-
-            let dataStream;
-
-            if (range) {
-                const parts = range.replace(/bytes=/, '').split('-');
-                const start = parseInt(parts[0], 10);
-                const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-                const chunksize = (end - start) + 1;
-
-                dataStream = await minioClient.getPartialObject(BUCKET_NAME, file.storedName, start, chunksize);
-                res.writeHead(206, {
-                    'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-                    'Accept-Ranges': 'bytes',
-                    'Content-Length': chunksize,
-                    'Content-Type': safeMime,
-                    'Content-Disposition': `attachment; filename="${safeFilename}"`,
-                    'X-Content-Type-Options': 'nosniff',
-                });
-            } else {
-                dataStream = await minioClient.getObject(BUCKET_NAME, file.storedName);
-                res.writeHead(200, {
-                    'Content-Length': fileSize,
-                    'Content-Type': safeMime,
-                    'Content-Disposition': `attachment; filename="${safeFilename}"`,
-                    'Accept-Ranges': 'bytes',
-                    'X-Content-Type-Options': 'nosniff',
-                });
-            }
-
-            dataStream.on('error', (err: any) => {
-                console.error('[PUBLIC DOWNLOAD] Stream error:', err);
-                res.end();
-            });
-
-            dataStream.pipe(res);
-        } catch (minioErr) {
-            next(minioErr);
+        // Breadcrumbs from the shared root down to the current folder
+        const crumbs: { id: string; name: string }[] = [];
+        let cur: any = folder;
+        while (cur) {
+            crumbs.unshift({ id: cur.id, name: cur.name });
+            if (cur.id === rootId) break;
+            cur = cur.parentId ? await prisma.folder.findUnique({ where: { id: cur.parentId }, select: { id: true, name: true, parentId: true } }) : null;
         }
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ folder: { id: folder!.id, name: folder!.name }, breadcrumbs: crumbs, folders, files: files.map(fileSummary) });
     } catch (err) {
+        next(err);
+    }
+});
+
+/** Resolves which stored file a content request refers to, enforcing link scope. */
+async function resolveLinkFile(req: express.Request, res: express.Response) {
+    const link = await findPublicLink(req.params.id as string);
+    if (!link) { res.status(404).json({ message: 'Link not found' }); return null; }
+    if (isExpired(link)) { res.status(410).json({ message: 'Link expired' }); return null; }
+    if (!(await hasLinkAccess(req, link))) { res.status(401).json({ message: 'Password required' }); return null; }
+
+    const fileId = req.params.fileId as string | undefined;
+    if (!fileId) {
+        if (!link.file) { res.status(404).json({ message: 'Not a file link' }); return null; }
+        return { link, file: link.file };
+    }
+    if (!link.folder) { res.status(404).json({ message: 'File not found' }); return null; }
+    const file = await prisma.file.findUnique({ where: { id: fileId } });
+    if (!file || !(await isInsideFolder(file.folderId, link.folder.id))) {
+        res.status(404).json({ message: 'File not found' });
+        return null;
+    }
+    return { link, file };
+}
+
+// ---------------------------------------------------------------------------
+// @route   GET /api/links/:id/raw                   (file link)
+// @route   GET /api/links/:id/files/:fileId/raw     (file inside a shared folder)
+// @desc    Inline content: previews, <img>/<video>/<audio>/<iframe> embeds. Range-aware.
+// ---------------------------------------------------------------------------
+router.get(['/:id/raw', '/:id/files/:fileId/raw'], downloadRateLimiter, async (req, res, next) => {
+    setCorsHeaders(req, res);
+    res.setHeader('Vary', 'Origin, Sec-Fetch-Dest');
+    try {
+        // A person opening the link in a tab (or framing it) gets the viewer; <img>, <video>,
+        // <audio>, fetch() and players keep receiving the bytes. `?raw=1` forces the file.
+        const dest = String(req.headers['sec-fetch-dest'] || '');
+        // Link-preview crawlers (Discord, WhatsApp…) read Open Graph tags from the viewer page.
+        // Images are the exception: crawlers render a direct image best, so they get the bytes.
+        const ua = String(req.headers['user-agent'] || '');
+        const isPreviewBot = /discordbot|twitterbot|facebookexternalhit|facebot|slackbot|slack-imgproxy|telegrambot|whatsapp|linkedinbot|embedly|skypeuripreview|redditbot|mastodon|pinterest|vkshare|iframely|bluesky|signal/i.test(ua);
+        if (isPreviewBot && !req.params.fileId && req.query.raw === undefined) {
+            const l = await prisma.link.findFirst({
+                where: { OR: [{ id: String(req.params.id) }, { customSlug: String(req.params.id) }] },
+                select: { password: true, file: { select: { mimeType: true } } },
+            });
+            const isImage = !!l && !l.password && /^image\/(?!svg)/.test(l.file?.mimeType || '');
+            const frontend = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+            if (!isImage && frontend) return res.redirect(302, `${frontend}/s/${encodeURIComponent(String(req.params.id))}`);
+        }
+        if (!req.params.fileId && req.query.raw === undefined && (dest === 'document' || dest === 'iframe')) {
+            const frontend = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+            if (frontend) {
+                const t = typeof req.query.t === 'string' ? `?t=${encodeURIComponent(req.query.t)}` : '';
+                return res.redirect(302, `${frontend}/${dest === 'iframe' ? 'e' : 's'}/${encodeURIComponent(String(req.params.id))}${t}`);
+            }
+        }
+        const resolved = await resolveLinkFile(req, res);
+        if (!resolved) return;
+        const { link, file } = resolved;
+        if (!req.headers.range || String(req.headers.range).startsWith('bytes=0-')) countView(link.id);
+        const speedKB = parseInt(process.env.MAX_DOWNLOAD_SPEED || '0', 10);
+        await streamStoredFile(req, res, file as any, {
+            disposition: 'inline',
+            embeddable: true,
+            // Public, unprotected content can be cached by browsers/CDNs; protected content cannot.
+            cacheControl: link.password ? 'private, max-age=600' : 'public, max-age=3600',
+            throttleBytes: speedKB > 0 ? speedKB * 1024 : 0,
+        });
+    } catch (err: any) {
+        if (err?.code === 'NotFound' || err?.code === 'NoSuchKey') {
+            if (!res.headersSent) return res.status(404).json({ message: 'File unavailable' });
+            return;
+        }
+        next(err);
+    }
+});
+
+// ---------------------------------------------------------------------------
+// @route   GET /api/links/:id/download                  (file link)
+// @route   GET /api/links/:id/files/:fileId/download    (file inside a shared folder)
+// @desc    Attachment download. Range-aware, so browsers/download managers can resume.
+// ---------------------------------------------------------------------------
+router.get(['/:id/download', '/:id/files/:fileId/download'], downloadRateLimiter, async (req, res, next) => {
+    try {
+        const resolved = await resolveLinkFile(req, res);
+        if (!resolved) return;
+        const { link, file } = resolved;
+        if (!req.headers.range) countView(link.id);
+        const speedKB = parseInt(process.env.MAX_DOWNLOAD_SPEED || '0', 10);
+        await streamStoredFile(req, res, file as any, {
+            disposition: 'attachment',
+            cacheControl: 'private, no-store',
+            throttleBytes: speedKB > 0 ? speedKB * 1024 : 0,
+        });
+    } catch (err: any) {
+        if (err?.code === 'NotFound' || err?.code === 'NoSuchKey') {
+            if (!res.headersSent) return res.status(404).json({ message: 'File unavailable' });
+            return;
+        }
         next(err);
     }
 });

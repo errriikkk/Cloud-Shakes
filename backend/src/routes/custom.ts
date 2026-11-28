@@ -1,4 +1,6 @@
 import express from 'express';
+import { runIsolated, assertPublicUrl } from '../utils/flowSandbox';
+import { contentDisposition, inlineSafeMime, setUserContentHeaders } from '../utils/fileAccess';
 import prisma from '../config/db';
 import { verifyPassword } from '../utils/auth';
 import { minioClient, BUCKET_NAME } from '../utils/storage';
@@ -34,7 +36,69 @@ const isPathTraversal = (storedName: string): boolean => {
 };
 
 // Helper to execute API blocks
+// ---------------------------------------------------------------------------
+// Security model: a flow runs with the rights of its OWNER only.
+//  - file/db blocks are always scoped to rows owned by the flow owner;
+//  - `where` filters only accept scalar columns (no relation filters, which
+//    could be used as an oracle on other tables, e.g. password hashes);
+//  - user code runs in an isolated V8 (utils/flowSandbox), never `new Function`;
+//  - outbound HTTP is restricted to public internet hosts (SSRF guard).
+// ---------------------------------------------------------------------------
+const DB_MODELS: Record<string, { owner: string; fields: string[] }> = {
+    file: { owner: 'ownerId', fields: ['id', 'originalName', 'mimeType', 'size', 'folderId', 'createdAt', 'hideFromRecent'] },
+    folder: { owner: 'ownerId', fields: ['id', 'name', 'parentId', 'createdAt', 'updatedAt'] },
+    link: { owner: 'creatorId', fields: ['id', 'type', 'fileId', 'folderId', 'expiresAt', 'directDownload', 'isEmbed', 'customSlug', 'views', 'createdAt'] },
+    note: { owner: 'ownerId', fields: ['id', 'title', 'content', 'scope', 'color', 'pinned', 'createdAt', 'updatedAt'] },
+};
+const WRITABLE: Record<string, string[]> = {
+    file: ['originalName', 'folderId', 'hideFromRecent'],
+    folder: ['name', 'parentId'],
+    link: ['expiresAt', 'directDownload', 'isEmbed'],
+    note: ['title', 'content', 'scope', 'color', 'pinned'],
+};
+const OPERATORS = new Set(['equals', 'in', 'notIn', 'lt', 'lte', 'gt', 'gte', 'contains', 'startsWith', 'endsWith', 'not', 'mode']);
+
+function sanitizeWhere(where: any, fields: string[], depth = 0): any {
+    if (depth > 6 || where === null || typeof where !== 'object' || Array.isArray(where)) throw new Error('Invalid filter');
+    const out: any = {};
+    for (const [k, v] of Object.entries(where)) {
+        if (k === 'AND' || k === 'OR' || k === 'NOT') {
+            out[k] = Array.isArray(v) ? v.map(x => sanitizeWhere(x, fields, depth + 1)) : sanitizeWhere(v, fields, depth + 1);
+        } else if (fields.includes(k)) {
+            if (v !== null && typeof v === 'object' && !(v instanceof Date)) {
+                for (const op of Object.keys(v)) if (!OPERATORS.has(op)) throw new Error(`Operator not allowed: ${op}`);
+            }
+            out[k] = v;
+        } else {
+            throw new Error(`Field not allowed in filter: ${k}`);
+        }
+    }
+    return out;
+}
+
+function pickWritable(model: string, data: any): any {
+    if (!data || typeof data !== 'object') throw new Error('Invalid data');
+    const allowed = WRITABLE[model] || [];
+    return Object.fromEntries(Object.entries(data).filter(([k]) => allowed.includes(k)));
+}
+
+function resolveModel(name: unknown) {
+    const model = String(name || '').toLowerCase();
+    const def = DB_MODELS[model];
+    if (!def) throw new Error(`Model not allowed: ${model}`);
+    return { model, def, delegate: (prisma as any)[model] };
+}
+
+function parseJsonish(v: any) {
+    return typeof v === 'string' ? JSON.parse(v) : v;
+}
+
 export const executeBlocks = async (blocks: any[], context: any): Promise<any> => {
+    const ownerId: string | undefined = context?.ownerId;
+    if (!ownerId) throw new Error('Flow owner is required');
+    const ownFile = (id: unknown) => (typeof id === 'string' && id ? prisma.file.findFirst({ where: { id, ownerId } }) : Promise.resolve(null));
+    // Only plain data is exposed to user code
+    const codeContext = { requestBody: context.requestBody ?? null, query: context.query ?? {}, params: context.params ?? {} };
     let result: any = null;
     let fileData: any = null;
     let shouldStop = false;
@@ -58,9 +122,7 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
                 }
                 
                 if (fileId) {
-                    const file = await prisma.file.findUnique({
-                        where: { id: fileId },
-                    });
+                    const file = await ownFile(fileId);
                     if (file) {
                         // Validate against path traversal
                         if (isPathTraversal(file.storedName)) {
@@ -107,7 +169,8 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
             case 'file-list':
                 const files = await prisma.file.findMany({
                     where: {
-                        id: { in: context.selectedFiles || [] }
+                        id: { in: Array.isArray(context.selectedFiles) ? context.selectedFiles : [] },
+                        ownerId,
                     },
                     select: {
                         id: true,
@@ -126,9 +189,7 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
             case 'file-send':
                 // This block sends a file as the response
                 if (block.config?.fileId) {
-                    const file = await prisma.file.findUnique({
-                        where: { id: block.config.fileId },
-                    });
+                    const file = await ownFile(block.config.fileId);
                     if (file) {
                         // Return file info for streaming
                         result = {
@@ -189,52 +250,12 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
                 break;
 
             case 'custom-code':
-                // Execute custom JavaScript code
+                // User code runs in an isolated V8: no Node APIs, 1 s CPU, 32 MB memory.
                 if (block.config?.code) {
                     try {
-                        // Create a safe execution context
-                        const codeContext = {
-                            result: result,
-                            fileData: fileData,
-                            context: context,
-                            // Helper functions
-                            console: {
-                                log: (...args: any[]) => console.log('[CUSTOM CODE]', ...args),
-                                error: (...args: any[]) => console.error('[CUSTOM CODE ERROR]', ...args),
-                                warn: (...args: any[]) => console.warn('[CUSTOM CODE WARN]', ...args),
-                            },
-                            // Math and JSON helpers
-                            Math: Math,
-                            JSON: JSON,
-                            // String helpers
-                            String: String,
-                            Number: Number,
-                            Date: Date,
-                        };
-
-                        // Execute the code in a function context
-                        const codeFunction = new Function(
-                            'result', 'fileData', 'context', 'console', 'Math', 'JSON', 'String', 'Number', 'Date',
-                            `return (${block.config.code});`
-                        );
-
-                        const codeResult = codeFunction.call(
-                            codeContext,
-                            result,
-                            fileData,
-                            context,
-                            codeContext.console,
-                            Math,
-                            JSON,
-                            String,
-                            Number,
-                            Date
-                        );
-
-                        result = codeResult !== undefined ? codeResult : result;
-                        console.log(`[CUSTOM API] Custom code executed, result type: ${typeof result}`);
+                        const out = await runIsolated(`return (${block.config.code});`, { result, fileData, context: codeContext });
+                        result = out !== undefined ? out : result;
                     } catch (err: any) {
-                        console.error(`[CUSTOM API] Error executing custom code:`, err);
                         throw new Error(`Custom code error: ${err.message}`);
                     }
                 }
@@ -248,7 +269,7 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
                         const http = require('http');
                         const { URL } = require('url');
                         
-                        const url = new URL(block.config.url);
+                        const { url, address, family } = await assertPublicUrl(String(block.config.url));
                         const isHttps = url.protocol === 'https:';
                         const client = isHttps ? https : http;
                         const method = block.config?.method || 'GET';
@@ -284,7 +305,10 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
                             path: url.pathname + url.search,
                             method: method,
                             headers: headers,
-                            timeout: block.config?.timeout || 10000,
+                            timeout: Math.min(Number(block.config?.timeout) || 10000, 15000),
+                            // Pin the vetted address so DNS rebinding cannot redirect to an internal host
+                            lookup: (_h: string, _o: any, cb: any) => cb(null, address, family),
+                            servername: url.hostname,
                         };
 
                         result = await new Promise((resolve, reject) => {
@@ -292,6 +316,7 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
                                 let data = '';
                                 res.on('data', (chunk: Buffer) => {
                                     data += chunk.toString();
+                                    if (data.length > 5 * 1024 * 1024) { req.destroy(); reject(new Error('Response too large')); }
                                 });
                                 res.on('end', () => {
                                     let parsedData = data;
@@ -346,92 +371,66 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
             // File Operations
             case 'file-write':
                 if (block.config?.fileContent && block.config?.fileName) {
-                    const crypto = require('crypto');
-                    const storedName = crypto.randomBytes(16).toString('hex');
-                    const buffer = Buffer.from(block.config.fileContent, 'utf8');
-                    await minioClient.putObject(BUCKET_NAME, storedName, buffer, buffer.length, {
-                        'Content-Type': 'text/plain',
+                    const buffer = Buffer.from(String(block.config.fileContent), 'utf8');
+                    if (buffer.length > 10 * 1024 * 1024) throw new Error('File content too large');
+                    const storedName = `${require('crypto').randomUUID()}-flow.txt`;
+                    await minioClient.putObject(BUCKET_NAME, storedName, buffer, buffer.length, { 'Content-Type': 'text/plain' });
+                    const created = await prisma.file.create({
+                        data: {
+                            originalName: String(block.config.fileName).replace(/[\u0000-\u001f\u007f/\\]/g, '_').slice(0, 255) || 'flow.txt',
+                            storedName, mimeType: 'text/plain', size: BigInt(buffer.length), ownerId,
+                        },
                     });
-                    result = { success: true, storedName, fileName: block.config.fileName };
+                    result = { success: true, fileId: created.id, fileName: created.originalName };
                 }
                 break;
 
             case 'file-delete':
                 if (block.config?.fileId) {
-                    const file = await prisma.file.findUnique({ where: { id: block.config.fileId } });
-                    if (file) {
-                        await minioClient.removeObject(BUCKET_NAME, file.storedName);
-                        await prisma.file.delete({ where: { id: block.config.fileId } });
-                        result = { success: true, deleted: block.config.fileId };
-                    }
+                    const file = await ownFile(block.config.fileId);
+                    if (!file) throw new Error('File not found');
+                    await prisma.file.delete({ where: { id: file.id } });
+                    await minioClient.removeObject(BUCKET_NAME, file.storedName).catch(() => {});
+                    result = { success: true, deleted: file.id };
                 }
                 break;
 
-            // Database Operations
+            // Database Operations (always scoped to the flow owner)
             case 'db-query':
-                if (block.config?.dbModel && block.config?.dbWhere) {
-                    const model = block.config.dbModel.toLowerCase();
-                    const where = typeof block.config.dbWhere === 'string' ? JSON.parse(block.config.dbWhere) : block.config.dbWhere;
-                    if (model === 'file') {
-                        result = await prisma.file.findMany({ where });
-                    } else if (model === 'folder') {
-                        result = await prisma.folder.findMany({ where });
-                    } else if (model === 'user') {
-                        result = await prisma.user.findMany({ where });
-                    } else if (model === 'link') {
-                        result = await prisma.link.findMany({ where });
-                    } else if (model === 'note') {
-                        result = await prisma.note.findMany({ where });
-                    }
+                if (block.config?.dbModel) {
+                    const { def, delegate } = resolveModel(block.config.dbModel);
+                    const where = block.config.dbWhere ? sanitizeWhere(parseJsonish(block.config.dbWhere), def.fields) : {};
+                    const select = Object.fromEntries(def.fields.map(f => [f, true]));
+                    result = await delegate.findMany({ where: { AND: [where, { [def.owner]: ownerId }] }, select, take: 500 });
                 }
                 break;
 
             case 'db-insert':
                 if (block.config?.dbModel && block.config?.dbData) {
-                    const model = block.config.dbModel.toLowerCase();
-                    const data = typeof block.config.dbData === 'string' ? JSON.parse(block.config.dbData) : block.config.dbData;
-                    if (model === 'file') {
-                        result = await prisma.file.create({ data });
-                    } else if (model === 'folder') {
-                        result = await prisma.folder.create({ data });
-                    } else if (model === 'link') {
-                        result = await prisma.link.create({ data });
-                    } else if (model === 'note') {
-                        result = await prisma.note.create({ data });
-                    }
+                    const { model, def, delegate } = resolveModel(block.config.dbModel);
+                    if (model === 'file' || model === 'link') throw new Error('Use file/link blocks to create this resource');
+                    const data = pickWritable(model, parseJsonish(block.config.dbData));
+                    const select = Object.fromEntries(def.fields.map(f => [f, true]));
+                    result = await delegate.create({ data: { ...data, [def.owner]: ownerId }, select });
                 }
                 break;
 
             case 'db-update':
                 if (block.config?.dbModel && block.config?.dbWhere && block.config?.dbData) {
-                    const model = block.config.dbModel.toLowerCase();
-                    const where = typeof block.config.dbWhere === 'string' ? JSON.parse(block.config.dbWhere) : block.config.dbWhere;
-                    const data = typeof block.config.dbData === 'string' ? JSON.parse(block.config.dbData) : block.config.dbData;
-                    if (model === 'file') {
-                        result = await prisma.file.updateMany({ where, data });
-                    } else if (model === 'folder') {
-                        result = await prisma.folder.updateMany({ where, data });
-                    } else if (model === 'link') {
-                        result = await prisma.link.updateMany({ where, data });
-                    } else if (model === 'note') {
-                        result = await prisma.note.updateMany({ where, data });
-                    }
+                    const { model, def, delegate } = resolveModel(block.config.dbModel);
+                    const where = sanitizeWhere(parseJsonish(block.config.dbWhere), def.fields);
+                    const data = pickWritable(model, parseJsonish(block.config.dbData));
+                    result = await delegate.updateMany({ where: { AND: [where, { [def.owner]: ownerId }] }, data });
                 }
                 break;
 
             case 'db-delete':
                 if (block.config?.dbModel && block.config?.dbWhere) {
-                    const model = block.config.dbModel.toLowerCase();
-                    const where = typeof block.config.dbWhere === 'string' ? JSON.parse(block.config.dbWhere) : block.config.dbWhere;
-                    if (model === 'file') {
-                        result = await prisma.file.deleteMany({ where });
-                    } else if (model === 'folder') {
-                        result = await prisma.folder.deleteMany({ where });
-                    } else if (model === 'link') {
-                        result = await prisma.link.deleteMany({ where });
-                    } else if (model === 'note') {
-                        result = await prisma.note.deleteMany({ where });
-                    }
+                    const { model, def, delegate } = resolveModel(block.config.dbModel);
+                    if (model === 'file') throw new Error('Use the file-delete block to delete files');
+                    const where = sanitizeWhere(parseJsonish(block.config.dbWhere), def.fields);
+                    if (!Object.keys(where).length) throw new Error('A filter is required to delete');
+                    result = await delegate.deleteMany({ where: { AND: [where, { [def.owner]: ownerId }] } });
                 }
                 break;
 
@@ -439,8 +438,7 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
             case 'array-map':
                 if (Array.isArray(result) && block.config?.mapFunction) {
                     try {
-                        const func = new Function('item', 'index', 'array', `return ${block.config.mapFunction}`);
-                        result = result.map((item: any, index: number) => func(item, index, result));
+                        result = await runIsolated(`return array.map((item, index) => (${block.config.mapFunction}));`, { array: result });
                     } catch (err: any) {
                         throw new Error(`Map function error: ${err.message}`);
                     }
@@ -450,8 +448,7 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
             case 'array-filter':
                 if (Array.isArray(result) && block.config?.filterFunction) {
                     try {
-                        const func = new Function('item', 'index', 'array', `return ${block.config.filterFunction}`);
-                        result = result.filter((item: any, index: number) => func(item, index, result));
+                        result = await runIsolated(`return array.filter((item, index) => (${block.config.filterFunction}));`, { array: result });
                     } catch (err: any) {
                         throw new Error(`Filter function error: ${err.message}`);
                     }
@@ -461,9 +458,9 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
             case 'array-reduce':
                 if (Array.isArray(result) && block.config?.reduceFunction) {
                     try {
-                        const func = new Function('acc', 'item', 'index', 'array', `return ${block.config.reduceFunction}`);
-                        const initial = block.config.reduceInitial !== undefined ? block.config.reduceInitial : undefined;
-                        result = result.reduce((acc: any, item: any, index: number) => func(acc, item, index, result), initial);
+                        result = await runIsolated(
+                            `return array.reduce((acc, item, index) => (${block.config.reduceFunction}), initial);`,
+                            { array: result, initial: block.config.reduceInitial !== undefined ? block.config.reduceInitial : null });
                     } catch (err: any) {
                         throw new Error(`Reduce function error: ${err.message}`);
                     }
@@ -540,8 +537,8 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
             // String Operations
             case 'string-replace':
                 if (typeof result === 'string' && block.config?.replacePattern && block.config?.replaceValue !== undefined) {
-                    const regex = new RegExp(block.config.replacePattern, 'g');
-                    result = result.replace(regex, block.config.replaceValue);
+                    result = await runIsolated("return text.replace(new RegExp(pattern, 'g'), value);",
+                        { text: result, pattern: String(block.config.replacePattern), value: String(block.config.replaceValue) });
                 }
                 break;
 
@@ -561,10 +558,11 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
 
             case 'string-regex':
                 if (typeof result === 'string' && block.config?.regexPattern) {
-                    const flags = block.config.regexFlags || 'g';
-                    const regex = new RegExp(block.config.regexPattern, flags);
-                    const matches = result.match(regex);
-                    result = matches || [];
+                    // Evaluated in the isolate with a time limit: a catastrophic-backtracking
+                    // pattern cannot freeze the API process.
+                    const flags = String(block.config.regexFlags || 'g').replace(/[^dgimsuy]/g, '');
+                    result = await runIsolated('return text.match(new RegExp(pattern, flags)) || [];',
+                        { text: result, pattern: String(block.config.regexPattern), flags });
                 }
                 break;
 
@@ -597,8 +595,7 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
             case 'math-calculate':
                 if (block.config?.mathExpression && typeof result === 'number') {
                     try {
-                        const expr = block.config.mathExpression.replace(/result/g, String(result));
-                        result = Function(`"use strict"; return (${expr})`)();
+                        result = await runIsolated(`return (${block.config.mathExpression});`, { result });
                     } catch (err: any) {
                         throw new Error(`Math calculation error: ${err.message}`);
                     }
@@ -729,7 +726,7 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
                     const https = require('https');
                     const http = require('http');
                     const { URL } = require('url');
-                    const url = new URL(block.config.webhookUrl);
+                    const { url, address, family } = await assertPublicUrl(String(block.config.webhookUrl));
                     const isHttps = url.protocol === 'https:';
                     const client = isHttps ? https : http;
                     const body = JSON.stringify(result || {});
@@ -739,6 +736,9 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
                         path: url.pathname + url.search,
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+                        timeout: 15000,
+                        lookup: (_h: string, _o: any, cb: any) => cb(null, address, family),
+                        servername: url.hostname,
                     };
                     result = await new Promise((resolve, reject) => {
                         const req = client.request(options, (res: any) => {
@@ -818,13 +818,9 @@ export const executeBlocks = async (blocks: any[], context: any): Promise<any> =
             case 'loop-foreach':
                 if (Array.isArray(result) && block.config?.loopFunction) {
                     try {
-                        const func = new Function('item', 'index', 'array', 'result', `return ${block.config.loopFunction}`);
-                        const newResult: any[] = [];
-                        for (let i = 0; i < result.length; i++) {
-                            const itemResult = func(result[i], i, result, newResult);
-                            newResult.push(itemResult);
-                        }
-                        result = newResult;
+                        result = await runIsolated(
+                            `const result = []; for (let index = 0; index < array.length; index++) { const item = array[index]; result.push((${block.config.loopFunction})); } return result;`,
+                            { array: result });
                     } catch (err: any) {
                         throw new Error(`Loop function error: ${err.message}`);
                     }
@@ -1026,6 +1022,7 @@ router.use(async (req, res, next) => {
 
         // Execute blocks
         const context = {
+            ownerId: flow.ownerId,
             selectedFiles,
             requestBody: req.body,
             query: req.query,
@@ -1040,8 +1037,10 @@ router.use(async (req, res, next) => {
         if (result && result.type === 'file') {
             try {
                 const fileStream = await minioClient.getObject(BUCKET_NAME, result.storedName);
-                res.setHeader('Content-Type', result.mimeType || 'application/octet-stream');
-                res.setHeader('Content-Disposition', `inline; filename="${result.fileName}"`);
+                const mime = inlineSafeMime(result.mimeType);
+                setUserContentHeaders(res, { mime });
+                res.setHeader('Content-Type', mime);
+                res.setHeader('Content-Disposition', contentDisposition('inline', String(result.fileName || 'file')));
                 fileStream.pipe(res);
                 return;
             } catch (err: any) {

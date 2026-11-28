@@ -1,61 +1,22 @@
 import express from 'express';
 import busboy from 'busboy';
 import prisma from '../config/db';
-import { minioClient, BUCKET_NAME, getPresignedUrl } from '../utils/storage';
+import { minioClient, BUCKET_NAME } from '../utils/storage';
 import { protect, requirePermission, AuthRequest } from '../middleware/authMiddleware';
 import { safeUuid } from '../utils/id';
-import { ThrottledStream } from '../utils/throttle';
 import { LIMITS } from '../config/limits';
 import { createActivity } from './activity';
 import { getCloudSettingsCached } from './cloudSettings';
 import { redisGetJson, redisSetJson } from '../utils/redisCache';
-import * as fs from 'fs';
-import * as path from 'path';
-import { exec } from 'child_process';
-import { promisify } from 'util';
-
-const execAsync = promisify(exec);
+import { canReadFile, canModifyFile, canWriteFolder, safeObjectSuffix, sanitizeFilename } from '../utils/fileAccess';
+import { streamStoredFile } from '../utils/fileStream';
+import { getQuota, normaliseMime, scanObject } from './uploads';
 
 const router = express.Router();
 const PREVIEW_FILE_CACHE_TTL = 20;
-const PREVIEW_STAT_CACHE_TTL = 25;
 
-// Allowed MIME types for uploads (whitelist) — broad compatibility for open source
-const ALLOWED_MIME_TYPES = [
-    // Images
-    'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/svg+xml',
-    'image/bmp', 'image/tiff', 'image/x-icon', 'image/avif', 'image/heic',
-    // Documents
-    'application/pdf', 'application/msword',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'application/vnd.ms-excel',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    'application/vnd.ms-powerpoint',
-    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    'application/vnd.oasis.opendocument.text',
-    'application/vnd.oasis.opendocument.spreadsheet',
-    'application/vnd.oasis.opendocument.presentation',
-    'text/plain', 'text/csv', 'text/html', 'text/css', 'text/javascript',
-    'application/json', 'application/xml', 'text/xml',
-    // Archives
-    'application/zip', 'application/x-zip-compressed',
-    'application/x-rar-compressed', 'application/vnd.rar',
-    'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-7z-compressed',
-    // Audio
-    'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/webm', 'audio/x-wav',
-    'audio/flac', 'audio/aac', 'audio/mp4', 'audio/x-m4a',
-    // Video
-    'video/mp4', 'video/webm', 'video/ogg', 'video/mpeg', 'video/quicktime',
-    'video/x-msvideo', 'video/x-matroska',
-    // Other
-    'application/octet-stream', 'application/javascript',
-    'application/x-sh', 'text/markdown', 'text/x-markdown',
-];
-
-// Helper to validate MIME type
-const isMimeTypeAllowed = (mimeType: string): boolean => {
-    return ALLOWED_MIME_TYPES.includes(mimeType.toLowerCase());
-};
+// Uploads accept any type. Safety is enforced when *serving*: active types (HTML, SVG,
+// JS...) are never rendered inline, and user content gets nosniff + a sandbox CSP.
 
 // @route   GET /api/files/usage
 // @desc    Get current user's storage usage and limit
@@ -87,162 +48,93 @@ router.get('/usage', protect, requirePermission('view_files'), async (req: AuthR
 // @route   POST /api/files/upload
 // @desc    Upload a file (Streaming + Throttling)
 // @access  Private
+// Legacy single-request upload (kept for API clients). The web app uses the chunked
+// endpoints in ./uploads.ts. Streams straight to MinIO: no temp file, no full buffering.
+// folderId may come as a query param or as a form field (before or after the file).
 router.post('/upload', protect, requirePermission('upload_files'), async (req: AuthRequest, res, next) => {
-    const bb = busboy({ headers: req.headers });
-    let fileUploaded = false;
-    let folderId: string | null = null;
+    let bb: ReturnType<typeof busboy>;
+    try {
+        bb = busboy({ headers: req.headers, limits: { files: 1 } });
+    } catch {
+        return res.status(400).json({ message: 'Expected multipart/form-data' });
+    }
+
+    let folderId: string | null = typeof req.query.folderId === 'string' && req.query.folderId ? req.query.folderId : null;
+    let stored: Promise<{ storedName: string; filename: string; mimeType: string } | null> | null = null;
+    let failed = false;
+    const fail = (status: number, message: string) => {
+        if (failed) return;
+        failed = true;
+        if (!res.headersSent) res.status(status).json({ message });
+        req.unpipe(bb);
+        req.resume();
+    };
+
+    const quotaPromise = getQuota(req.user);
 
     bb.on('field', (name: string, val: string) => {
-        if (name === 'folderId' && val) {
-            folderId = val;
-        }
+        if (name === 'folderId' && val) folderId = val;
     });
 
-    bb.on('file', async (name: string, file: any, info: any) => {
-        const { filename, mimeType } = info;
-        fileUploaded = true;
-
-        // Validate MIME type
-        if (!isMimeTypeAllowed(mimeType)) {
-            file.resume();
-            return res.status(400).json({ message: 'File type not allowed. Only safe file types are accepted.' });
-        }
-
-        try {
-            const cloudSettings = await getCloudSettingsCached().catch(() => null);
-            
-            // Check storage limit FIRST
-            const result = await prisma.file.aggregate({
-                where: { ownerId: req.user.id },
-                _sum: { size: true },
-            });
-            const currentUsage = BigInt(result._sum.size ?? 0);
-            const cloudLimit = cloudSettings ? cloudSettings.storageLimitBytes : undefined;
-            const storageLimit = cloudLimit === null
-                ? null
-                : BigInt(cloudLimit ?? (req.user.storageLimit ?? LIMITS.DEFAULT_STORAGE_LIMIT));
-
-            const contentLength = req.headers['content-length'] ? parseInt(req.headers['content-length']) : 0;
-            if (storageLimit !== null && contentLength > 0 && currentUsage + BigInt(contentLength) > storageLimit) {
+    bb.on('file', (_name: string, file: NodeJS.ReadableStream & { resume: () => void }, info: any) => {
+        const filename = String(info.filename || 'file').replace(/[\u0000-\u001f\u007f/\\]/g, '_');
+        const mimeType = normaliseMime(info.mimeType);
+        const storedName = `${safeUuid()}-${safeObjectSuffix(filename)}`;
+        stored = (async () => {
+            const { used, limit } = await quotaPromise;
+            const declared = parseInt(String(req.headers['content-length'] || '0'), 10) || 0;
+            if (limit !== null && used + BigInt(declared) > limit) {
                 file.resume();
-                return res.status(413).json({ message: 'Storage limit exceeded.' });
+                fail(413, 'Storage limit exceeded');
+                return null;
             }
+            await minioClient.putObject(BUCKET_NAME, storedName, file as any, undefined as any, { 'Content-Type': mimeType });
+            return { storedName, filename, mimeType };
+        })();
+    });
 
-            const storedName = `${safeUuid()}-${filename}`;
-            const tempDir = '/tmp/shakes-uploads';
-            const tempPath = path.join(tempDir, storedName);
-            
-            // Ensure temp directory exists
-            await fs.promises.mkdir(tempDir, { recursive: true });
+    bb.on('error', (err: any) => fail(400, err?.message || 'Malformed upload'));
 
-            // Upload to temp first (with throttling if enabled)
-            const configuredSpeed = cloudSettings?.maxUploadSpeedKB;
-            const uploadSpeedBytes = (configuredSpeed === null || configuredSpeed === undefined
-                ? LIMITS.MAX_UPLOAD_SPEED
-                : configuredSpeed) * 1024;
-
-            let streamToDisk: any = file;
-            if (uploadSpeedBytes > 0) {
-                const throttler = new ThrottledStream(uploadSpeedBytes);
-                streamToDisk = file.pipe(throttler);
+    bb.on('close', async () => {
+        if (failed) return;
+        try {
+            const result = stored ? await stored : null;
+            if (!result) {
+                if (!failed) fail(400, 'No file uploaded');
+                return;
             }
-
-            const writeStream = fs.createWriteStream(tempPath);
-            streamToDisk.pipe(writeStream);
-
-            await new Promise<void>((resolve, reject) => {
-                writeStream.on('finish', resolve);
-                writeStream.on('error', reject);
-            });
-
-            // ANTIVIRUS SCAN - Check if enabled
-            const antivirusEnabled = (cloudSettings as any)?.antivirusEnabled;
-            if (antivirusEnabled) {
-                console.log(`[Antivirus] Scanning file: ${filename}`);
-                try {
-                    const { stdout } = await execAsync(
-                        `clamscan --no-summary "${tempPath}"`,
-                        { timeout: 300000 }
-                    );
-                    if (stdout.includes('Infected') || stdout.includes('FOUND')) {
-                        // Virus found - delete temp and reject
-                        await fs.promises.unlink(tempPath).catch(() => {});
-                        const virusMatch = stdout.match(/FOUND.*$/m);
-                        const virusName = virusMatch ? virusMatch[0].trim() : 'Unknown virus';
-                        console.log(`[Antivirus] REJECTED: ${filename} - ${virusName}`);
-                        return res.status(400).json({ 
-                            message: 'File rejected: virus detected',
-                            virus: virusName
-                        });
-                    }
-                    console.log(`[Antivirus] CLEAN: ${filename}`);
-                } catch (scanErr: any) {
-                    // ClamAV returns exit code 1 when virus found
-                    if (scanErr.code === 1 && scanErr.stdout?.includes('FOUND')) {
-                        await fs.promises.unlink(tempPath).catch(() => {});
-                        const virusMatch = scanErr.stdout.match(/FOUND.*$/m);
-                        const virusName = virusMatch ? virusMatch[0].trim() : 'Unknown virus';
-                        console.log(`[Antivirus] REJECTED: ${filename} - ${virusName}`);
-                        return res.status(400).json({ 
-                            message: 'File rejected: virus detected',
-                            virus: virusName
-                        });
-                    }
-                    // Other scan errors - log but continue (fail-open for usability)
-                    console.error('[Antivirus] Scan error:', scanErr.message);
+            if (!(await canWriteFolder(req.user, folderId))) {
+                await minioClient.removeObject(BUCKET_NAME, result.storedName).catch(() => {});
+                return fail(403, 'You cannot upload to this folder');
+            }
+            const stat = await minioClient.statObject(BUCKET_NAME, result.storedName);
+            const { used, limit, settings } = await getQuota(req.user);
+            if (limit !== null && used + BigInt(stat.size) > limit) {
+                await minioClient.removeObject(BUCKET_NAME, result.storedName).catch(() => {});
+                return fail(413, 'Storage limit exceeded');
+            }
+            if ((settings as any)?.antivirusEnabled) {
+                const virus = await scanObject(result.storedName);
+                if (virus) {
+                    await minioClient.removeObject(BUCKET_NAME, result.storedName).catch(() => {});
+                    return fail(400, `File rejected: virus detected (${virus})`);
                 }
             }
-
-            // File is clean - move to MinIO
-            const fileBuffer = await fs.promises.readFile(tempPath);
-            await minioClient.putObject(BUCKET_NAME, storedName, fileBuffer, undefined as any, {
-                'Content-Type': mimeType,
-            });
-            
-            // Delete temp file
-            await fs.promises.unlink(tempPath);
-
-            const stat = await minioClient.statObject(BUCKET_NAME, storedName);
-
             const newFile = await prisma.file.create({
                 data: {
-                    originalName: filename,
-                    storedName: storedName,
-                    mimeType: mimeType,
+                    originalName: result.filename,
+                    storedName: result.storedName,
+                    mimeType: result.mimeType,
                     size: BigInt(stat.size),
                     ownerId: req.user.id,
-                    folderId: folderId || null,
+                    folderId,
                 },
             });
-
-            // Log activity
-            await createActivity(
-                req.user.id,
-                'file',
-                'upload',
-                newFile.id,
-                'file',
-                filename
-            );
-
-            res.json({
-                ...newFile,
-                size: newFile.size.toString(),
-            });
-
-        } catch (err: any) {
+            createActivity(req.user.id, 'file', 'upload', newFile.id, 'file', result.filename).catch(() => {});
+            res.json({ ...newFile, size: newFile.size.toString() });
+        } catch (err) {
             next(err);
         }
-    });
-
-    bb.on('close', () => {
-        if (!fileUploaded && !res.headersSent) {
-            res.status(400).json({ message: 'No file uploaded' });
-        }
-    });
-
-    bb.on('error', (err: any) => {
-        next(err);
     });
 
     req.pipe(bb);
@@ -360,35 +252,17 @@ router.get('/', protect, async (req: AuthRequest, res, next) => {
 
 // @route   GET /api/files/:id
 // @desc    Get file details
-// @access  Private
+// @access  Private (owner, workspace viewers, or shared with the user)
 router.get('/:id', protect, async (req: AuthRequest, res, next) => {
     try {
         const file = await prisma.file.findUnique({
             where: { id: req.params.id as string },
-            include: {
-                owner: { select: { id: true, username: true, displayName: true } },
-            }
+            include: { owner: { select: { id: true, username: true, displayName: true } } },
         });
-
-        if (!file) {
+        if (!file || !(await canReadFile(req.user, file))) {
             return res.status(404).json({ message: 'File not found' });
         }
-
-        // Check if user can view this file (owner, admin, or has workspace permission)
-        const userRoles = await prisma.userRole.findMany({
-            where: { userId: req.user.id },
-            include: { role: { include: { permissions: { include: { permission: true } } } } }
-        });
-        const permissions = new Set(
-            userRoles.flatMap((ur: any) => ur.role.permissions.map((p: any) => p.permission.key))
-        );
-        const canViewAll = req.user.isAdmin || permissions.has('view_workspace_files');
-
-        if (file.ownerId !== req.user.id && !canViewAll) {
-            return res.status(404).json({ message: 'File not found' });
-        }
-
-        res.json(file);
+        res.json({ ...file, size: file.size.toString() });
     } catch (err) {
         next(err);
     }
@@ -465,194 +339,47 @@ router.post('/bulk-move', protect, requirePermission('upload_files'), async (req
 });
 
 // @route   GET /api/files/:id/preview
-// @desc    Stream file contents for in-browser preview (images, video, audio, pdf, text, etc.)
+// @desc    Stream file for in-browser preview (Range-aware: video seeking, PDF pages)
 // @access  Private
 router.get('/:id/preview', protect, async (req: AuthRequest, res, next) => {
     try {
         const fileId = req.params.id as string;
-        const fileCacheKey = `preview:file:${fileId}`;
-        const statCacheKey = `preview:stat:${fileId}`;
-
-        let file = await redisGetJson<any>(fileCacheKey);
-        if (!file) {
-            file = await prisma.file.findUnique({
-                where: { id: fileId },
-            });
-            if (file) {
-                await redisSetJson(fileCacheKey, file, PREVIEW_FILE_CACHE_TTL);
-            }
+        const cacheKey = `preview:file:${fileId}`;
+        let file = await redisGetJson<any>(cacheKey);
+        if (file) file.createdAt = new Date(file.createdAt);
+        else {
+            file = await prisma.file.findUnique({ where: { id: fileId } });
+            if (file) await redisSetJson(cacheKey, file, PREVIEW_FILE_CACHE_TTL);
         }
-
-        if (!file) return res.status(404).json({ message: 'File not found' });
-
-        // Check if user can view this file (owner, admin, or has workspace permission)
-        const userRoles = await prisma.userRole.findMany({
-            where: { userId: req.user.id },
-            include: { role: { include: { permissions: { include: { permission: true } } } } }
+        if (!file || !(await canReadFile(req.user, file))) {
+            return res.status(404).json({ message: 'File not found' });
+        }
+        const speedKB = parseInt(process.env.MAX_PREVIEW_SPEED || '0', 10);
+        await streamStoredFile(req, res, file, {
+            disposition: 'inline',
+            cacheControl: 'private, max-age=3600',
+            throttleBytes: speedKB > 0 ? speedKB * 1024 : 0,
         });
-        const permissions = new Set(
-            userRoles.flatMap((ur: any) => ur.role.permissions.map((p: any) => p.permission.key))
-        );
-        const canViewAll = req.user.isAdmin || permissions.has('view_workspace_files');
-
-        if (file.ownerId !== req.user.id && !canViewAll) {
-            return res.status(401).json({ message: 'Not authorized' });
-        }
-
-        const safeFilename = encodeURIComponent(file.originalName);
-        const previewSpeedKB = parseInt(process.env.MAX_PREVIEW_SPEED || process.env.MAX_DOWNLOAD_SPEED || '0');
-        const previewSpeedBytes = previewSpeedKB * 1024;
-        const shouldThrottle = previewSpeedBytes > 0;
-
-        try {
-            const cachedStat = await redisGetJson<{ size: number }>(statCacheKey);
-            let fileSize = cachedStat?.size;
-            if (fileSize === undefined || fileSize === null) {
-                const stat = await minioClient.statObject(BUCKET_NAME, file.storedName);
-                fileSize = stat.size;
-                await redisSetJson(statCacheKey, { size: fileSize }, PREVIEW_STAT_CACHE_TTL);
-            }
-            const range = req.headers.range;
-            const etag = `"${file.id}-${(file as any).updatedAt?.getTime() || file.createdAt.getTime()}"`;
-            const isMediaPreview = file.mimeType.startsWith('video/') || file.mimeType.startsWith('audio/');
-
-            let dataStream: any;
-            let useThrottle = shouldThrottle;
-
-            if (range) {
-                const parts = String(range).replace(/bytes=/, "").split("-");
-                const start = Number.parseInt(parts[0] || "0", 10);
-                const rawEnd = parts[1] ? Number.parseInt(parts[1], 10) : fileSize - 1;
-                const end = Number.isFinite(rawEnd) ? Math.min(rawEnd, fileSize - 1) : fileSize - 1;
-
-                if (!Number.isFinite(start) || start < 0 || start >= fileSize || end < start) {
-                    res.status(416).set({
-                        'Content-Range': `bytes */${fileSize}`,
-                        'Accept-Ranges': 'bytes',
-                    }).end();
-                    return;
-                }
-
-                const chunkSize = (end - start) + 1;
-                dataStream = await minioClient.getPartialObject(BUCKET_NAME, file.storedName, start, chunkSize);
-
-                // Prioritize fast seeking/startup for media previews.
-                if (isMediaPreview) {
-                    useThrottle = false;
-                }
-
-                res.writeHead(206, {
-                    'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-                    'Accept-Ranges': 'bytes',
-                    'Content-Length': chunkSize,
-                    'Content-Type': file.mimeType,
-                    'Content-Disposition': `inline; filename="${safeFilename}"`,
-                    'Cache-Control': 'public, max-age=86400',
-                    'ETag': etag,
-                });
-            } else {
-                dataStream = await minioClient.getObject(BUCKET_NAME, file.storedName);
-
-                res.writeHead(200, {
-                    'Content-Length': fileSize,
-                    'Content-Type': file.mimeType,
-                    'Content-Disposition': `inline; filename="${safeFilename}"`,
-                    'Accept-Ranges': 'bytes',
-                    'Cache-Control': 'public, max-age=86400', // Cache for 24 hours
-                    'ETag': etag,
-                });
-            }
-
-            dataStream.on('error', (err: any) => {
-                console.error('[PREVIEW] Stream Error', err);
-                if (!res.headersSent) {
-                    res.status(500).end();
-                } else {
-                    res.end();
-                }
-            });
-
-            if (useThrottle) {
-                const throttler = new ThrottledStream(previewSpeedBytes);
-                dataStream.pipe(throttler).pipe(res);
-            } else {
-                dataStream.pipe(res);
-            }
-        } catch (minioErr) {
-            next(minioErr);
-        }
     } catch (err) {
         next(err);
     }
 });
 
 // @route   GET /api/files/:id/download
-// @desc    Download file (Proxied + Throttled)
+// @desc    Download file (Range-aware, resumable)
 // @access  Private
 router.get('/:id/download', protect, async (req: AuthRequest, res, next) => {
     try {
-        const file = await prisma.file.findUnique({
-            where: { id: req.params.id as string },
+        const file = await prisma.file.findUnique({ where: { id: req.params.id as string } });
+        if (!file || !(await canReadFile(req.user, file))) {
+            return res.status(404).json({ message: 'File not found' });
+        }
+        const speedKB = parseInt(process.env.MAX_DOWNLOAD_SPEED || '0', 10);
+        await streamStoredFile(req, res, file, {
+            disposition: 'attachment',
+            cacheControl: 'private, no-store',
+            throttleBytes: speedKB > 0 ? speedKB * 1024 : 0,
         });
-
-        if (!file) return res.status(404).json({ message: 'File not found' });
-
-        if (file.ownerId !== req.user.id && !req.user.isAdmin && !(req.user.permissions || []).includes('view_files')) {
-            return res.status(401).json({ message: 'Not authorized' });
-        }
-
-        const safeFilename = encodeURIComponent(file.originalName);
-        const downloadSpeedKB = parseInt(process.env.MAX_DOWNLOAD_SPEED || '0');
-        const downloadSpeedBytes = downloadSpeedKB * 1024;
-        const shouldThrottle = downloadSpeedBytes > 0;
-
-        try {
-            const stat = await minioClient.statObject(BUCKET_NAME, file.storedName);
-            const fileSize = stat.size;
-            const range = req.headers.range;
-
-            let dataStream;
-
-            if (range) {
-                const parts = range.replace(/bytes=/, "").split("-");
-                const start = parseInt(parts[0], 10);
-                const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-                const chunksize = (end - start) + 1;
-
-                dataStream = await minioClient.getPartialObject(BUCKET_NAME, file.storedName, start, chunksize);
-
-                res.writeHead(206, {
-                    'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-                    'Accept-Ranges': 'bytes',
-                    'Content-Length': chunksize,
-                    'Content-Type': file.mimeType,
-                    'Content-Disposition': `attachment; filename="${safeFilename}"`,
-                });
-            } else {
-                dataStream = await minioClient.getObject(BUCKET_NAME, file.storedName);
-
-                res.writeHead(200, {
-                    'Content-Length': fileSize,
-                    'Content-Type': file.mimeType,
-                    'Content-Disposition': `attachment; filename="${safeFilename}"`,
-                    'Accept-Ranges': 'bytes',
-                });
-            }
-
-            dataStream.on('error', (err: any) => {
-                console.error('[DOWNLOAD] Stream Error', err);
-                res.end();
-            });
-
-            if (shouldThrottle) {
-                const throttler = new ThrottledStream(downloadSpeedBytes);
-                dataStream.pipe(throttler).pipe(res);
-            } else {
-                dataStream.pipe(res);
-            }
-        } catch (minioErr) {
-            next(minioErr);
-        }
     } catch (err) {
         next(err);
     }
@@ -669,11 +396,10 @@ router.delete('/:id', protect, requirePermission('delete_files'), async (req: Au
 
         if (!file) return res.status(404).json({ message: 'File not found' });
 
-        if (file.ownerId !== req.user.id && !req.user.isAdmin && !(req.user.permissions || []).includes('view_files')) {
-            return res.status(401).json({ message: 'Not authorized' });
+        if (!canModifyFile(req.user, file, 'delete_files')) {
+            return res.status(403).json({ message: 'Not authorized' });
         }
 
-        await minioClient.removeObject(BUCKET_NAME, file.storedName);
         await prisma.file.delete({
             where: { id: req.params.id as string },
         });
@@ -688,6 +414,8 @@ router.delete('/:id', protect, requirePermission('delete_files'), async (req: Au
             file.originalName
         );
 
+        // Remove the object after the DB row: a dangling object is harmless, a dangling row is a broken file.
+        minioClient.removeObject(BUCKET_NAME, file.storedName).catch(e => console.error('[DELETE] object', e?.message));
         res.json({ message: 'File removed' });
     } catch (err) {
         next(err);
@@ -710,8 +438,8 @@ router.patch('/:id/move', protect, async (req: AuthRequest, res, next) => {
             return res.status(404).json({ message: 'File not found' });
         }
 
-        if (file.ownerId !== req.user.id && !req.user.isAdmin && !(req.user.permissions || []).includes('view_files')) {
-            return res.status(401).json({ message: 'Not authorized' });
+        if (!canModifyFile(req.user, file, 'organize_folders')) {
+            return res.status(403).json({ message: 'Not authorized' });
         }
 
         // If moving to a target folder, verify it exists and is owned by the same user
@@ -780,13 +508,13 @@ router.patch('/:id/rename', protect, requirePermission('rename_files'), async (r
             ? Math.max(...file.owner.roles.map((r: any) => r.role.level || 0))
             : 0;
 
-        if (file.ownerId !== req.user.id && !req.user.isAdmin && myMaxLevel < ownerMaxLevel) {
+        if (!canModifyFile(req.user, file, 'rename_files') || (file.ownerId !== req.user.id && !req.user.isAdmin && myMaxLevel < ownerMaxLevel)) {
             return res.status(403).json({ message: 'Hierarchy constraint: cannot rename file owned by higher level user' });
         }
 
         const updatedFile = await prisma.file.update({
             where: { id },
-            data: { originalName: newName },
+            data: { originalName: sanitizeFilename(newName) },
         });
 
         res.json({

@@ -32,6 +32,7 @@ if (!process.env.DATABASE_URL) {
 
 import authRoutes from './routes/auth';
 import fileRoutes from './routes/files';
+import uploadRoutes from './routes/uploads';
 import shareRoutes from './routes/share';
 import folderRoutes from './routes/folders';
 import linkRoutes from './routes/links';
@@ -110,8 +111,9 @@ const publicEndpoints = ['/api/talks/active-rooms', '/api/links/', '/api/links/p
 const isOriginAllowed = (origin: string | undefined): boolean => {
     if (!origin) return true; // Permitir same-origin y requests sin origin (mobile apps)
     
-    // Allow local development and self-hosted backend forms
-    if (origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1')) {
+    // Local development only. In production a credentialed CORS grant to any localhost
+    // origin would let whatever runs on a visitor's machine read their data.
+    if (!isProduction && (origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1'))) {
         return true;
     }
     
@@ -128,8 +130,10 @@ app.use(cors({
         if (isOriginAllowed(origin)) {
             callback(null, true);
         } else {
-            console.warn(`[CORS] Origin bloqueado: ${origin}`);
-            callback(new Error('Not allowed by CORS'), false);
+            // Deny without throwing: no CORS headers are sent, so the browser blocks reading
+            // the response. Throwing here turned every such request into a 500, which broke
+            // plain media loads (e.g. Origin: null from the browser's own video viewer).
+            callback(null, false);
         }
     },
     credentials: true,
@@ -290,13 +294,18 @@ const limiter = rateLimit({
     standardHeaders: true,
     legacyHeaders: false,
     message: { message: "Too many requests, please try again later." },
+    // Chunked upload parts are authenticated and bounded by the upload session; a single
+    // large file can need thousands of them, so they must not exhaust the global budget.
+    skip: (req) => req.method === 'PUT' && /^\/api\/files\/uploads\/[^/]+\/parts\/\d+$/.test(req.path),
 });
 app.use(limiter);
 
 // Stricter rate limiting for public endpoints (prevent DoS)
 const publicLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 100, // 100 requests per 15 min for public endpoints
+    max: parseInt(process.env.PUBLIC_RATE_LIMIT_MAX || '1500'), // embeds/video seeking issue many range requests
+    // Raw/download streams have their own per-route limiter.
+    skip: (req) => /\/(raw|download)$/.test(req.path),
     standardHeaders: true,
     legacyHeaders: false,
     message: { message: "Too many requests to public endpoint." },
@@ -319,6 +328,7 @@ app.use('/api/notifications', csrfProtection);
 
 // Routes
 app.use('/api/auth', authRoutes);
+app.use('/api/files', uploadRoutes);
 app.use('/api/files', fileRoutes);
 app.use('/api/files', shareRoutes);
 app.use('/api/folders', folderRoutes);

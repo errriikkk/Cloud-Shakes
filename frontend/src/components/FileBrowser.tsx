@@ -29,6 +29,8 @@ import { API_ENDPOINTS } from "@/lib/api";
 import { scanItems, ScannedFile } from "@/lib/fileScanner";
 import { UploadProgress } from "./UploadProgress";
 import { showPermissionDenied } from "@/lib/permissionFeedback";
+import { ConfirmModal } from "@/components/ConfirmModal";
+import { ArrowDownUp, Home as HomeIcon, FolderPlus, SearchX, Check as CheckIcon, MoreHorizontal as MoreIcon } from "lucide-react";
 
 
 
@@ -115,6 +117,7 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
     const [itemToDelete, setItemToDelete] = useState<{ id: string, name: string, type: 'file' | 'folder' } | null>(null);
     const [createLinkModalOpen, setCreateLinkModalOpen] = useState(false);
     const [linkFileId, setLinkFileId] = useState<string | null>(null);
+    const [linkTargetType, setLinkTargetType] = useState<'file' | 'folder'>('file');
     const [successModalOpen, setSuccessModalOpen] = useState(false);
     const [createdLink, setCreatedLink] = useState("");
     const [createFolderOpen, setCreateFolderOpen] = useState(false);
@@ -134,6 +137,12 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
     const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
     const [globalDragActive, setGlobalDragActive] = useState(false);
     const [selectedItems, setSelectedItems] = useState<{ id: string, type: 'file' | 'folder' }[]>([]);
+    const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+    type SortKey = 'name' | 'date' | 'size' | 'type';
+    const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>(() => {
+        try { return JSON.parse(localStorage.getItem('fileSort') || '') || { key: 'name', dir: 'asc' }; } catch { return { key: 'name', dir: 'asc' }; }
+    });
+    useEffect(() => { try { localStorage.setItem('fileSort', JSON.stringify(sort)); } catch { /* ignore */ } }, [sort]);
     const [mounted, setMounted] = useState(false);
     const [contextMenu, setContextMenu] = useState<{ x: number; y: number; target: ContextTarget } | null>(null);
     const [draggingItem, setDraggingItem] = useState<{ id: string; type: 'file' | 'folder'; name?: string } | null>(null);
@@ -643,8 +652,9 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
     };
 
     // Handle Create Link
-    const confirmCreateLink = (id: string) => {
+    const confirmCreateLink = (id: string, type: 'file' | 'folder' = 'file') => {
         setLinkFileId(id);
+        setLinkTargetType(type);
         setCreateLinkModalOpen(true);
     };
 
@@ -660,13 +670,14 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
     };
 
     const handleDownload = (id: string) => {
-        try {
-            const url = `${API}/api/files/${id}/download`;
-            // Open in a new tab to let the backend handle the file stream/redirect.
-            window.open(url, "_blank");
-        } catch (err) {
-            console.error("Failed to open download", err);
-        }
+        // Native download (no blank tab); the API sends Content-Disposition: attachment
+        // and supports Range, so the browser can pause/resume large files.
+        const a = document.createElement("a");
+        a.href = `${API}/api/files/${id}/download`;
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
     };
 
     const notifyBlocked = (message: string, permission: string) => {
@@ -866,6 +877,9 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
         return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
     };
 
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    const dirMul = sort.dir === 'asc' ? 1 : -1;
+    const extOf = (n: string) => (n.includes('.') ? n.split('.').pop()!.toLowerCase() : '');
     const filteredFolders = folders.filter(f =>
         f.name.toLowerCase().includes(searchQuery.toLowerCase())
     );
@@ -873,6 +887,17 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
     const filteredFiles = files.filter(f =>
         f.originalName.toLowerCase().includes(searchQuery.toLowerCase())
     );
+    filteredFolders.sort((a: any, b: any) => dirMul * (sort.key === 'date'
+        ? (+new Date(a.createdAt || 0) - +new Date(b.createdAt || 0))
+        : collator.compare(a.name, b.name)));
+    filteredFiles.sort((a, b) => {
+        let r = 0;
+        if (sort.key === 'date') r = +new Date(a.createdAt) - +new Date(b.createdAt);
+        else if (sort.key === 'size') r = Number(a.size) - Number(b.size);
+        else if (sort.key === 'type') r = collator.compare(extOf(a.originalName), extOf(b.originalName)) || collator.compare(a.originalName, b.originalName);
+        else r = collator.compare(a.originalName, b.originalName);
+        return dirMul * r;
+    });
     const parentFolderId = path.length > 1 ? path[path.length - 2].id : null;
     const backTargetIndex = path.length > 1 ? path.length - 2 : 0;
     const showBackFolderItem = !!folderParam;
@@ -889,6 +914,35 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
             target,
         });
     };
+
+    // Keyboard navigation: Backspace = up, Ctrl/Cmd+A = select all, Delete = delete selection,
+    // Enter = open the single selected item, Escape = clear selection.
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => {
+            const el = e.target as HTMLElement;
+            if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+            if (document.querySelector('[role="dialog"]')) return;
+            if ((e.key === 'Backspace' || (e.altKey && e.key === 'ArrowLeft')) && path.length > 1) {
+                e.preventDefault(); navigateBack(path.length - 2);
+            } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+                e.preventDefault();
+                setSelectedItems([
+                    ...filteredFolders.map(f => ({ id: f.id, type: 'folder' as const })),
+                    ...filteredFiles.map(f => ({ id: f.id, type: 'file' as const })),
+                ]);
+            } else if (e.key === 'Delete' && selectedItems.length > 0 && canDelete) {
+                e.preventDefault(); setBulkConfirmOpen(true);
+            } else if (e.key === 'Escape' && selectedItems.length > 0) {
+                setSelectedItems([]);
+            } else if (e.key === 'Enter' && selectedItems.length === 1) {
+                const sel = selectedItems[0];
+                if (sel.type === 'folder') { const f = folders.find(x => x.id === sel.id); if (f) navigateToFolder(f); }
+                else { const f = files.find(x => x.id === sel.id); if (f) setPreviewFile(f); }
+            }
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    });
 
     return (
         <div
@@ -972,18 +1026,38 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
                                     i === path.length - 1 ? "text-foreground cursor-default" : "text-muted-foreground hover:text-foreground hover:bg-muted/40"
                                 )}
                             >
-                                {p.name}
+                                {i === 0 ? <span className="inline-flex items-center gap-1.5"><HomeIcon className="w-3.5 h-3.5" />{p.name}</span> : p.name}
                             </button>
                         </div>
                     ))}
                 </div>
 
                         <div className="flex items-center gap-2">
-                            <div className="flex items-center rounded-2xl border border-border bg-background p-1">
+                            <span className="hidden lg:inline text-xs text-muted-foreground tabular-nums whitespace-nowrap mr-1">
+                                {filteredFolders.length + filteredFiles.length} {filteredFolders.length + filteredFiles.length === 1 ? 'elemento' : 'elementos'}
+                            </span>
+                            <label className="relative inline-flex items-center h-9 rounded-lg border border-border bg-background hover:bg-muted/40 text-sm text-foreground" title="Ordenar">
+                                <ArrowDownUp className="absolute left-2.5 w-4 h-4 text-muted-foreground pointer-events-none" />
+                                <select
+                                    value={`${sort.key}:${sort.dir}`}
+                                    onChange={(e) => { const [key, dir] = e.target.value.split(':') as any; setSort({ key, dir }); }}
+                                    className="appearance-none bg-transparent h-full pl-8 pr-3 rounded-lg text-[13px] font-medium cursor-pointer focus:outline-none focus:ring-2 focus:ring-primary/30"
+                                    aria-label="Ordenar por"
+                                >
+                                    <option value="name:asc">Nombre (A–Z)</option>
+                                    <option value="name:desc">Nombre (Z–A)</option>
+                                    <option value="date:desc">Más recientes</option>
+                                    <option value="date:asc">Más antiguos</option>
+                                    <option value="size:desc">Más grandes</option>
+                                    <option value="size:asc">Más pequeños</option>
+                                    <option value="type:asc">Tipo</option>
+                                </select>
+                            </label>
+                            <div className="flex items-center rounded-lg border border-border bg-background p-0.5">
                                 <button
                                     onClick={() => setViewMode("grid")}
                                     className={cn(
-                                        "inline-flex h-9 w-9 items-center justify-center rounded-xl transition-colors",
+                                        "inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors",
                                         viewMode === "grid" ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/40 hover:text-foreground"
                                     )}
                                     title={t("files.viewGrid")}
@@ -993,7 +1067,7 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
                                 <button
                                     onClick={() => setViewMode("list")}
                                     className={cn(
-                                        "inline-flex h-9 w-9 items-center justify-center rounded-xl transition-colors",
+                                        "inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors",
                                         viewMode === "list" ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/40 hover:text-foreground"
                                     )}
                                     title={t("files.viewList")}
@@ -1011,7 +1085,7 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
                                     setCreateFolderOpen(true);
                                 }}
                                 className={cn(
-                                    "inline-flex h-10 items-center gap-2 rounded-2xl border border-border bg-background px-4 text-sm font-semibold text-foreground",
+                                    "inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-background px-3.5 text-[13px] font-semibold text-foreground",
                                     canCreateFolders ? "hover:bg-muted/40" : "opacity-50 cursor-not-allowed"
                                 )}
                                 title={t("files.newFolder")}
@@ -1029,7 +1103,7 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
                                     setIsUploadOpen(true);
                                 }}
                                 className={cn(
-                                    "inline-flex h-10 items-center gap-2 rounded-2xl bg-foreground px-4 text-sm font-semibold text-background",
+                                    "inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-[13px] font-semibold text-primary-foreground shadow-sm shadow-primary/20",
                                     canUploadFiles ? "hover:opacity-95" : "opacity-50 cursor-not-allowed"
                                 )}
                             >
@@ -1084,519 +1158,334 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
                     </div>
                 ) : files.length === 0 && folders.length === 0 ? (
                     <div className="px-4 py-20 text-center sm:px-6">
-                        <div className="w-24 h-24 rounded-[2.5rem] bg-muted/40 flex items-center justify-center mx-auto mb-8 shadow-inner">
-                            <FolderIcon className="w-12 h-12 text-muted-foreground/20" />
+                        <div className="relative w-20 h-20 mx-auto mb-6">
+                            <div className="absolute inset-0 rounded-3xl bg-primary/10 rotate-6" />
+                            <div className="absolute inset-0 rounded-3xl bg-background border border-border flex items-center justify-center shadow-sm">
+                                <FolderIcon className="w-9 h-9 text-primary/70" />
+                            </div>
                         </div>
-                        <h3 className="text-2xl font-bold text-foreground tracking-tight">{t("files.emptyFolder.title")}</h3>
-                        <p className="text-muted-foreground text-sm mt-3 max-w-[280px] mx-auto leading-relaxed font-medium">{t("files.emptyFolder.subtitle")}</p>
+                        <h3 className="text-lg font-semibold text-foreground">{t("files.emptyFolder.title")}</h3>
+                        <p className="text-muted-foreground text-sm mt-1.5 max-w-sm mx-auto">Arrastra archivos o carpetas aquí, o usa los botones.</p>
+                        <div className="flex flex-wrap justify-center gap-2 mt-6">
+                            {canUploadFiles && (
+                                <button onClick={() => setIsUploadOpen(true)} className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-[13px] font-semibold text-primary-foreground">
+                                    <Upload className="w-4 h-4" /> {t("files.upload")}
+                                </button>
+                            )}
+                            {canCreateFolders && (
+                                <button onClick={() => setCreateFolderOpen(true)} className="inline-flex h-9 items-center gap-2 rounded-lg border border-border px-4 text-[13px] font-semibold hover:bg-muted/40">
+                                    <FolderPlus className="w-4 h-4" /> {t("files.newFolder")}
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                ) : filteredFiles.length === 0 && filteredFolders.length === 0 ? (
+                    <div className="px-4 py-20 text-center sm:px-6">
+                        <SearchX className="w-10 h-10 mx-auto text-muted-foreground/50" />
+                        <h3 className="text-base font-semibold text-foreground mt-4">Sin resultados</h3>
+                        <p className="text-sm text-muted-foreground mt-1">Nada en esta carpeta coincide con “{searchQuery}”.</p>
                     </div>
                 ) : (
-                    <div className="px-4 py-6 sm:px-6">
+                    <div className="px-4 py-5 sm:px-6">
                         {/* Items Rendering */}
-                        {viewMode === "list" ? (
-                            <div className="overflow-hidden rounded-2xl border border-border bg-background selection-zone">
-                                <div className="grid grid-cols-[40px_1fr_115px] sm:grid-cols-[40px_1fr_120px_120px] lg:grid-cols-[40px_1fr_120px_140px_140px] gap-2 sm:gap-4 px-4 sm:px-6 py-4 border-b border-border text-[10px] font-bold text-muted-foreground uppercase tracking-widest bg-muted/30 selection-zone">
-                                    <div
-                                        onClick={() => {
-                                            if (selectedItems.length === (filteredFiles.length + filteredFolders.length)) {
-                                                setSelectedItems([]);
-                                            } else {
-                                                setSelectedItems([
-                                                    ...filteredFolders.map(f => ({ id: f.id, type: 'folder' as const })),
-                                                    ...filteredFiles.map(f => ({ id: f.id, type: 'file' as const }))
-                                                ]);
-                                            }
-                                        }}
-                                        className={cn(
-                                            "w-4 h-4 rounded border flex items-center justify-center cursor-pointer transition-all mt-0.5",
-                                            selectedItems.length > 0 && selectedItems.length === (filteredFiles.length + filteredFolders.length)
-                                                ? "bg-primary border-primary text-white"
-                                                : "border-muted-foreground/40 hover:border-primary/40"
-                                        )}
-                                    >
-                                        {selectedItems.length > 0 && <CheckCircle className="w-3 h-3" />}
+                        {(() => {
+                            const isSel = (id: string) => selectedItems.some(i => i.id === id);
+                            const extOf = (n: string) => (n.includes('.') ? n.split('.').pop()!.slice(0, 4).toUpperCase() : 'FILE');
+                            const fmtDate = (d: string) => new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+                            const allSelected = selectedItems.length > 0 && selectedItems.length === filteredFiles.length + filteredFolders.length;
+                            const toggleAll = () => setSelectedItems(allSelected ? [] : [
+                                ...filteredFolders.map(f => ({ id: f.id, type: 'folder' as const })),
+                                ...filteredFiles.map(f => ({ id: f.id, type: 'file' as const })),
+                            ]);
+
+                            const tick = (on: boolean, onClick: (e: React.MouseEvent) => void, className?: string) => (
+                                <button
+                                    type="button"
+                                    onClick={(e) => { e.stopPropagation(); onClick(e); }}
+                                    aria-pressed={on}
+                                    aria-label="Seleccionar"
+                                    className={cn(
+                                        "w-[18px] h-[18px] rounded-[5px] border flex items-center justify-center transition-all shrink-0",
+                                        on ? "bg-primary border-primary text-primary-foreground" : "bg-background/90 border-muted-foreground/40 hover:border-primary",
+                                        className
+                                    )}
+                                >
+                                    {on && <CheckIcon className="w-3 h-3" strokeWidth={3} />}
+                                </button>
+                            );
+
+                            const thumb = (file: FileItem, size: 'sm' | 'lg') => {
+                                const src = previews[file.id];
+                                const failed = previewFailed[file.id];
+                                const isImg = file.mimeType.startsWith('image/');
+                                const isVid = file.mimeType.startsWith('video/');
+                                const done = () => { clearPreviewTimer(file.id); setPreviewFailed(p => ({ ...p, [file.id]: false })); setLoadingPreviews(p => ({ ...p, [file.id]: false })); };
+                                const fail = () => { clearPreviewTimer(file.id); setPreviewFailed(p => ({ ...p, [file.id]: true })); setLoadingPreviews(p => ({ ...p, [file.id]: false })); };
+                                if (src && !failed && (isImg || isVid)) {
+                                    return isImg ? (
+                                        <img src={src} alt="" crossOrigin="use-credentials" draggable={false} loading="lazy" onLoad={done} onError={fail}
+                                            className={cn("w-full h-full object-cover", size === 'lg' && "transition-transform duration-300 group-hover:scale-[1.03]", loadingPreviews[file.id] && "opacity-0")} />
+                                    ) : (
+                                        <video src={src} crossOrigin="use-credentials" muted playsInline preload="metadata" onLoadedData={done} onError={fail}
+                                            className={cn("w-full h-full object-cover bg-black", loadingPreviews[file.id] && "opacity-0")} />
+                                    );
+                                }
+                                return (
+                                    <div className="w-full h-full flex items-center justify-center">
+                                        {getFileIcon(file.mimeType || '', size === 'lg' ? "w-11 h-11" : "w-[18px] h-[18px]")}
                                     </div>
-                                    <span>{t("files.name")}</span>
-                                    <span className="hidden sm:block">{t("files.size")}</span>
-                                    <span className="hidden lg:block">{t("files.modified")}</span>
-                                    <span className="text-right pr-4 sm:pr-0">{t("files.options")}</span>
-                                </div>
-                                {showBackFolderItem && (
-                                    <div
-                                        key="__folder_back__"
-                                        onDragOver={handleDragOver}
-                                        onDragOverCapture={() => setDragOverFolderId(parentFolderId)}
-                                        onDragEnter={() => setDragOverFolderId(parentFolderId)}
-                                        onDrop={(e) => handleDrop(e, parentFolderId)}
-                                        className={cn(
-                                            "grid grid-cols-[40px_1fr_80px_80px] sm:grid-cols-[40px_1fr_100px_100px_100px] gap-2 sm:gap-4 px-4 sm:px-6 py-2.5 sm:py-3 items-center border-b border-border hover:bg-muted/30 transition-all duration-150 group cursor-pointer",
-                                            dragOverFolderId === parentFolderId && "bg-primary/10 ring-2 ring-primary/40 scale-[1.005]"
-                                        )}
-                                        onClick={() => navigateBack(backTargetIndex)}
-                                    >
-                                        <div />
-                                        <div className="flex items-center gap-3 min-w-0">
-                                            <div className="w-8 h-8 flex items-center justify-center shrink-0 bg-primary/10 rounded-lg text-primary">
-                                                <FolderIcon className="w-4 h-4 fill-current/10" />
-                                            </div>
-                                            <span className="text-sm text-foreground truncate font-semibold">...</span>
+                                );
+                            };
+
+                            const fileActions = (file: FileItem, compact?: boolean) => {
+                                const btn = compact ? "p-1.5 rounded-md" : "p-2 rounded-lg";
+                                return (
+                                    <>
+                                        <button onClick={(e) => { e.stopPropagation(); handleDownload(file.id); }} className={cn(btn, "text-muted-foreground hover:text-foreground hover:bg-muted")} title="Descargar" aria-label="Descargar">
+                                            <Download className="w-4 h-4" />
+                                        </button>
+                                        <button onClick={(e) => {
+                                            e.stopPropagation();
+                                            if (!canShareFiles) return notifyBlocked("No tienes permiso para compartir archivos.", "share_files");
+                                            confirmCreateLink(file.id);
+                                        }} className={cn(btn, canShareFiles ? "text-muted-foreground hover:text-primary hover:bg-muted" : "text-muted-foreground/40 cursor-not-allowed")} title="Compartir" aria-label="Compartir">
+                                            <LinkIcon className="w-4 h-4" />
+                                        </button>
+                                        <button onClick={(e) => { e.stopPropagation(); openContextMenu(e as any, { id: file.id, type: 'file', name: file.originalName }); }}
+                                            className={cn(btn, "text-muted-foreground hover:text-foreground hover:bg-muted")} title="Más" aria-label="Más acciones">
+                                            <MoreIcon className="w-4 h-4" />
+                                        </button>
+                                    </>
+                                );
+                            };
+
+                            // ---------------------------------------------------------------- LIST
+                            if (viewMode === "list") {
+                                const COLS = "grid grid-cols-[18px_minmax(0,1fr)_auto] sm:grid-cols-[18px_minmax(0,1fr)_96px_auto] lg:grid-cols-[18px_minmax(0,1fr)_96px_140px_112px] gap-3 sm:gap-4 items-center";
+                                const rowBase = cn(COLS, "relative px-3 sm:px-4 h-[52px] rounded-lg transition-colors group");
+                                return (
+                                    <div className="rounded-xl border border-border bg-background selection-zone p-1.5">
+                                        <div className={cn(COLS, "px-3 sm:px-4 h-9 text-[11px] font-medium text-muted-foreground selection-zone")}>
+                                            {tick(allSelected, toggleAll)}
+                                            <button className="text-left hover:text-foreground" onClick={() => setSort(s => ({ key: 'name', dir: s.key === 'name' && s.dir === 'asc' ? 'desc' : 'asc' }))}>
+                                                Nombre {sort.key === 'name' && (sort.dir === 'asc' ? '↑' : '↓')}
+                                            </button>
+                                            <button className="hidden sm:block text-left hover:text-foreground" onClick={() => setSort(s => ({ key: 'size', dir: s.key === 'size' && s.dir === 'desc' ? 'asc' : 'desc' }))}>
+                                                Tamaño {sort.key === 'size' && (sort.dir === 'asc' ? '↑' : '↓')}
+                                            </button>
+                                            <button className="hidden lg:block text-left hover:text-foreground" onClick={() => setSort(s => ({ key: 'date', dir: s.key === 'date' && s.dir === 'desc' ? 'asc' : 'desc' }))}>
+                                                Modificado {sort.key === 'date' && (sort.dir === 'asc' ? '↑' : '↓')}
+                                            </button>
+                                            <span className="text-right sr-only lg:not-sr-only">Acciones</span>
                                         </div>
-                                        <span className="hidden sm:block text-xs text-muted-foreground">Back</span>
-                                        <span className="hidden lg:block text-[11px] text-muted-foreground">Parent folder</span>
-                                        <div className="flex items-center justify-end gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                                            <button
-                                                onClick={(e) => { e.stopPropagation(); navigateBack(backTargetIndex); }}
-                                                className="p-1.5 rounded-lg text-primary hover:bg-primary/10 transition-colors"
-                                                title={t("common.back")}
+                                        <div className="h-px bg-border/70 mx-2 mb-1" />
+
+                                        {showBackFolderItem && (
+                                            <div
+                                                key="__folder_back__"
+                                                onDragOver={handleDragOver}
+                                                onDragOverCapture={() => setDragOverFolderId(parentFolderId)}
+                                                onDragEnter={() => setDragOverFolderId(parentFolderId)}
+                                                onDrop={(e) => handleDrop(e, parentFolderId)}
+                                                onClick={() => navigateBack(backTargetIndex)}
+                                                className={cn(rowBase, "cursor-pointer hover:bg-muted/50", dragOverFolderId === parentFolderId && "bg-primary/10 ring-1 ring-primary/40")}
                                             >
-                                                <ChevronLeft className="w-4 h-4" />
-                                            </button>
-                                        </div>
-                                    </div>
-                                )}
-                                {filteredFolders.map(folder => (
-                                    <div
-                                        key={folder.id}
-                                        draggable
-                                        onDragStartCapture={(e) => handleDragStart(e, folder.id, 'folder')}
-                                        onDragEnd={handleDragEnd}
-                                        onDragOver={handleDragOver}
-                                        onDragOverCapture={() => setDragOverFolderId(folder.id)}
-                                        onDragEnter={() => setDragOverFolderId(folder.id)}
-                                        onDrop={(e) => handleDrop(e, folder.id)}
-                                        className={cn(
-                                            "grid grid-cols-[40px_1fr_80px_80px] sm:grid-cols-[40px_1fr_100px_100px_100px] gap-2 sm:gap-4 px-4 sm:px-6 py-2.5 sm:py-3 items-center border-b border-border last:border-0 hover:bg-muted/30 transition-all duration-150 group cursor-grab active:cursor-grabbing",
-                                            dragOverFolderId === folder.id && "bg-primary/10 ring-2 ring-primary/40 scale-[1.005]",
-                                            selectedItems.find(i => i.id === folder.id) && "bg-primary/5",
-                                            movingItemIds.includes(folder.id) && "opacity-40 scale-95 translate-x-3"
-                                        )}
-                                        ref={(el) => { if (el) itemRefs.current.set(folder.id, el); else itemRefs.current.delete(folder.id); }}
-                                        onDoubleClick={() => navigateToFolder(folder)}
-                                        onContextMenu={(e) => openContextMenu(e, { id: folder.id, type: 'folder', name: folder.name })}
-                                    >
-                                        <div className="flex items-center justify-center" onClick={(e) => toggleItemSelection(folder.id, 'folder', e)}>
-                                            <div className={cn(
-                                                "w-4 h-4 rounded border flex items-center justify-center transition-all",
-                                                selectedItems.find(i => i.id === folder.id)
-                                                    ? "bg-primary border-primary text-white"
-                                                    : "border-muted-foreground/40 hover:border-primary/40 group-hover:opacity-100 sm:opacity-0"
-                                            )}>
-                                                {selectedItems.find(i => i.id === folder.id) && <CheckCircle className="w-3 h-3" />}
-                                            </div>
-                                        </div>
-                                        <div className="flex items-center gap-3 min-w-0">
-                                            <div className="w-8 h-8 flex items-center justify-center shrink-0 bg-primary/5 rounded-lg text-primary">
-                                                <FolderIcon className="w-4 h-4 fill-current/10" />
-                                            </div>
-                                            <span className="text-sm text-foreground truncate font-medium">{folder.name}</span>
-                                        </div>
-                                        <span className="hidden sm:block text-xs text-muted-foreground">{t("common.folder")}</span>
-                                        <span className="hidden lg:block text-[11px] text-muted-foreground">{new Date(folder.createdAt).toLocaleDateString()}</span>
-                                        <div className="flex items-center justify-end gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                                            <button onClick={(e) => { e.stopPropagation(); navigateToFolder(folder); }} className="p-1.5 rounded-lg text-primary hover:bg-primary/10 transition-colors" title={t("common.open")}>
-                                                <ChevronRight className="w-4 h-4" />
-                                            </button>
-                                            <button
-                                                onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    if (!canRename) return notifyBlocked("No tienes permiso para renombrar carpetas.", "rename_files");
-                                                    confirmRename(folder.id, folder.name, 'folder');
-                                                }}
-                                                className={cn("p-1.5 rounded-lg transition-colors", canRename ? "text-muted-foreground hover:text-primary hover:bg-muted" : "text-muted-foreground/50 cursor-not-allowed")}
-                                                title={t("common.rename")}
-                                            >
-                                                <Edit2 className="w-3.5 h-3.5" />
-                                            </button>
-                                            <button
-                                                onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    if (!canDelete) return notifyBlocked("No tienes permiso para eliminar carpetas.", "delete_files");
-                                                    confirmDelete(folder.id, folder.name, 'folder');
-                                                }}
-                                                className={cn("p-1.5 rounded-lg transition-colors", canDelete ? "text-muted-foreground hover:text-red-500 hover:bg-red-50" : "text-muted-foreground/50 cursor-not-allowed")}
-                                                title={t("common.delete")}
-                                            >
-                                                <Trash2 className="w-3.5 h-3.5" />
-                                            </button>
-                                        </div>
-                                    </div>
-                                ))}
-                                {filteredFiles.map(file => (
-                                    <div
-                                        key={file.id}
-                                        draggable
-                                        onDragStartCapture={(e) => handleDragStart(e, file.id, 'file')}
-                                        onDragEnd={handleDragEnd}
-                                        className={cn(
-                                            "grid grid-cols-[40px_1fr_80px_80px] sm:grid-cols-[40px_1fr_100px_100px_100px] gap-2 sm:gap-4 px-4 sm:px-6 py-2.5 sm:py-3 items-center border-b border-border last:border-0 hover:bg-muted/30 transition-all duration-150 group cursor-grab active:cursor-grabbing",
-                                            selectedFile === file.id && "bg-accent/40",
-                                            selectedItems.find(i => i.id === file.id) && "bg-primary/5",
-                                            movingItemIds.includes(file.id) && "opacity-40 scale-95 translate-x-3"
-                                        )}
-                                        ref={(el) => { if (el) itemRefs.current.set(file.id, el); else itemRefs.current.delete(file.id); }}
-                                        onClick={() => setPreviewFile(file)}
-                                        onContextMenu={(e) => openContextMenu(e, { id: file.id, type: 'file', name: file.originalName })}
-                                    >
-                                        <div className="flex items-center justify-center" onClick={(e) => toggleItemSelection(file.id, 'file', e)}>
-                                            <div className={cn(
-                                                "w-4 h-4 rounded border flex items-center justify-center transition-all",
-                                                selectedItems.find(i => i.id === file.id)
-                                                    ? "bg-primary border-primary text-white"
-                                                    : "border-muted-foreground/40 hover:border-primary/40 group-hover:opacity-100 sm:opacity-0"
-                                            )}>
-                                                {selectedItems.find(i => i.id === file.id) && <CheckCircle className="w-3 h-3" />}
-                                            </div>
-                                        </div>
-                                        <div className="flex items-center gap-3 min-w-0">
-                                            {previews[file.id] && file.mimeType.startsWith('image/') && !previewFailed[file.id] ? (
-                                                <div className="w-8 h-8 rounded-lg overflow-hidden shadow-sm border border-border/40 shrink-0">
-                                                    <img
-                                                        src={previews[file.id]}
-                                                        alt=""
-                                                        crossOrigin="use-credentials"
-                                                        draggable={false}
-                                                        className="w-full h-full object-cover"
-                                                        onLoad={() => {
-                                                            clearPreviewTimer(file.id);
-                                                            setPreviewFailed((prev) => ({ ...prev, [file.id]: false }));
-                                                        }}
-                                                        onError={() => {
-                                                            clearPreviewTimer(file.id);
-                                                            setPreviewFailed((prev) => ({ ...prev, [file.id]: true }));
-                                                        }}
-                                                    />
+                                                <span />
+                                                <div className="flex items-center gap-3 min-w-0">
+                                                    <div className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center text-muted-foreground"><ChevronLeft className="w-4 h-4" /></div>
+                                                    <span className="text-sm text-muted-foreground">Carpeta superior</span>
                                                 </div>
-                                            ) : previews[file.id] && file.mimeType.startsWith('video/') && !previewFailed[file.id] ? (
-                                                <div className="w-8 h-8 rounded-lg overflow-hidden shadow-sm border border-border/40 flex items-center justify-center bg-black shrink-0">
-                                                    <video
-                                                        src={previews[file.id]}
-                                                        crossOrigin="use-credentials"
-                                                        draggable={false}
-                                                        className="w-full h-full object-cover"
-                                                        muted
-                                                        playsInline
-                                                        preload="metadata"
-                                                        onLoadedData={() => {
-                                                            clearPreviewTimer(file.id);
-                                                            setPreviewFailed((prev) => ({ ...prev, [file.id]: false }));
-                                                        }}
-                                                        onError={() => {
-                                                            clearPreviewTimer(file.id);
-                                                            setPreviewFailed((prev) => ({ ...prev, [file.id]: true }));
-                                                        }}
-                                                    />
-                                                </div>
-                                            ) : (
-                                                <div className="w-8 h-8 flex items-center justify-center shrink-0 bg-muted/60 rounded-lg">
-                                                    {getFileIcon(file.mimeType, "w-4 h-4")}
-                                                </div>
-                                            )}
-                                            <div className="min-w-0">
-                                                <span className="block text-sm text-foreground truncate font-medium">{file.originalName}</span>
-                                                <span className="block text-[10px] text-muted-foreground truncate">
-                                                    {`Subido por ${file.owner?.displayName || file.owner?.username || "unknown"} · ${new Date(file.createdAt).toLocaleString()}`}
-                                                </span>
                                             </div>
-                                        </div>
-                                        <span className="hidden sm:block text-xs text-muted-foreground">{formatSize(file.size)}</span>
-                                        <span className="hidden lg:block text-[11px] text-muted-foreground">{new Date(file.createdAt).toLocaleDateString()}</span>
-                                        <div className="flex items-center justify-end gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                                            <button onClick={(e) => { e.stopPropagation(); handleDownload(file.id); }} className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors" title="Download">
-                                                <Download className="w-3.5 h-3.5" />
-                                            </button>
-                                            <button onClick={(e) => {
-                                                e.stopPropagation();
-                                                if (!canShareFiles) return notifyBlocked("No tienes permiso para compartir archivos.", "share_files");
-                                                confirmCreateLink(file.id);
-                                            }} className={cn("p-1.5 rounded-lg transition-colors", canShareFiles ? "text-muted-foreground hover:text-primary hover:bg-muted" : "text-muted-foreground/50 cursor-not-allowed")} title="Share">
-                                                <LinkIcon className="w-3.5 h-3.5" />
-                                            </button>
-                                            <button onClick={(e) => {
-                                                e.stopPropagation();
-                                                if (!canRename) return notifyBlocked("No tienes permiso para renombrar archivos.", "rename_files");
-                                                confirmRename(file.id, file.originalName, 'file');
-                                            }} className={cn("p-1.5 rounded-lg transition-colors", canRename ? "text-muted-foreground hover:text-primary hover:bg-muted" : "text-muted-foreground/50 cursor-not-allowed")} title={t("common.rename")}>
-                                                <Edit2 className="w-3.5 h-3.5" />
-                                            </button>
-                                            <button onClick={(e) => {
-                                                e.stopPropagation();
-                                                if (!canDelete) return notifyBlocked("No tienes permiso para eliminar archivos.", "delete_files");
-                                                confirmDelete(file.id, file.originalName, 'file');
-                                            }} className={cn("p-1.5 rounded-lg transition-colors", canDelete ? "text-muted-foreground hover:text-red-500 hover:bg-red-50" : "text-muted-foreground/50 cursor-not-allowed")} title={t("common.delete")}>
-                                                <Trash2 className="w-3.5 h-3.5" />
-                                            </button>
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-                        ) : (
-                            // Grid View
-                            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 md:gap-6 selection-zone">
-                                {showBackFolderItem && (
-                                    <motion.div
-                                        key="__folder_back_grid__"
-                                        onDragOver={handleDragOver}
-                                        onDragOverCapture={() => setDragOverFolderId(parentFolderId)}
-                                        onDragEnter={() => setDragOverFolderId(parentFolderId)}
-                                        onDrop={(e) => handleDrop(e, parentFolderId)}
-                                        className={cn(
-                                            "group cursor-pointer notion-card flex flex-col items-center p-0 relative overflow-hidden transition-all duration-150",
-                                            dragOverFolderId === parentFolderId && "ring-4 ring-primary/60 bg-primary/10 scale-[1.04] shadow-xl"
                                         )}
-                                        onClick={() => navigateBack(backTargetIndex)}
-                                    >
-                                        <div className="w-full aspect-[4/3] relative overflow-hidden bg-gradient-to-br from-primary/5 to-primary/15 flex items-center justify-center">
-                                            <FolderIcon className="w-20 h-20 text-primary/40 fill-primary/10" />
-                                            {dragOverFolderId === parentFolderId && (
-                                                <motion.div
-                                                    initial={{ opacity: 0 }}
-                                                    animate={{ opacity: 1 }}
-                                                    className="absolute inset-0 bg-primary/20 backdrop-blur-[1px] flex items-center justify-center"
+
+                                        {filteredFolders.map(folder => {
+                                            const on = isSel(folder.id);
+                                            return (
+                                                <div
+                                                    key={folder.id}
+                                                    draggable
+                                                    onDragStartCapture={(e) => handleDragStart(e, folder.id, 'folder')}
+                                                    onDragEnd={handleDragEnd}
+                                                    onDragOver={handleDragOver}
+                                                    onDragOverCapture={() => setDragOverFolderId(folder.id)}
+                                                    onDragEnter={() => setDragOverFolderId(folder.id)}
+                                                    onDrop={(e) => handleDrop(e, folder.id)}
+                                                    ref={(el) => { if (el) itemRefs.current.set(folder.id, el); else itemRefs.current.delete(folder.id); }}
+                                                    onClick={() => navigateToFolder(folder)}
+                                                    onContextMenu={(e) => openContextMenu(e, { id: folder.id, type: 'folder', name: folder.name })}
+                                                    className={cn(rowBase, "cursor-pointer",
+                                                        on ? "bg-primary/[0.07]" : "hover:bg-muted/50",
+                                                        dragOverFolderId === folder.id && "bg-primary/10 ring-1 ring-primary/40",
+                                                        movingItemIds.includes(folder.id) && "opacity-40")}
                                                 >
-                                                    <div className="px-3 py-1.5 rounded-xl bg-background/90 border border-primary/30 text-xs font-bold text-primary">
-                                                        Soltar para mover aquí
+                                                    {tick(on, (e) => toggleItemSelection(folder.id, 'folder', e as any), cn(!on && "sm:opacity-0 sm:group-hover:opacity-100"))}
+                                                    <div className="flex items-center gap-3 min-w-0">
+                                                        <div className="w-8 h-8 rounded-lg bg-amber-500/10 flex items-center justify-center shrink-0">
+                                                            <FolderIcon className="w-[18px] h-[18px] text-amber-500 fill-amber-500/20" />
+                                                        </div>
+                                                        <span className="text-sm font-medium text-foreground truncate">{folder.name}</span>
                                                     </div>
-                                                </motion.div>
-                                            )}
-                                        </div>
-                                        <div className="w-full p-3 bg-background/80 backdrop-blur-sm">
-                                            <h3 className="text-[12px] sm:text-[13px] font-semibold text-foreground truncate w-full mb-1">...</h3>
-                                            <p className="text-[9px] text-muted-foreground/60">Carpeta anterior</p>
-                                        </div>
-                                    </motion.div>
-                                )}
-                                {filteredFolders.map(folder => (
-                                    <motion.div
-                                        key={folder.id}
-                                        draggable
-                                        onDragStartCapture={(e) => handleDragStart(e, folder.id, 'folder')}
-                                        onDragEnd={handleDragEnd}
-                                        onDragOver={handleDragOver}
-                                        onDragOverCapture={() => setDragOverFolderId(folder.id)}
-                                        onDragEnter={() => setDragOverFolderId(folder.id)}
-                                        onDrop={(e) => handleDrop(e, folder.id)}
-                                        whileDrag={{ scale: 1.05, opacity: 0.8, rotate: -2 }}
-                                        className={cn(
-                                            "group cursor-grab active:cursor-grabbing notion-card flex flex-col items-center p-0 relative overflow-hidden transition-all duration-150",
-                                            dragOverFolderId === folder.id && "ring-4 ring-primary/60 bg-primary/10 scale-[1.04] shadow-xl",
-                                            selectedItems.find(i => i.id === folder.id) && "ring-2 ring-primary/40 bg-primary/5",
-                                            movingItemIds.includes(folder.id) && "opacity-40 scale-95 translate-x-3"
-                                        )}
-                                        ref={(el) => { if (el) itemRefs.current.set(folder.id, el); else itemRefs.current.delete(folder.id); }}
-                                        onClick={() => navigateToFolder(folder)}
-                                        onContextMenu={(e) => openContextMenu(e, { id: folder.id, type: 'folder', name: folder.name })}
-                                    >
-                                        {/* Grid Checkbox: visible on mobile, hover on desktop */}
-                                        <div
-                                            onClick={(e) => toggleItemSelection(folder.id, 'folder', e)}
-                                            className={cn(
-                                                "absolute top-3 left-3 z-20 transition-all",
-                                                selectedItems.find(i => i.id === folder.id)
-                                                    ? "w-6 h-6 rounded-full bg-primary border-primary text-white flex items-center justify-center shadow-lg"
-                                                    : "w-6 h-6 rounded-full bg-white/90 dark:bg-background/90 border-2 border-white dark:border-border opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-hover:border-primary/40 shadow-sm"
-                                            )}
-                                        >
-                                            {selectedItems.find(i => i.id === folder.id) && <CheckCircle className="w-4 h-4" />}
-                                        </div>
-                                        
-                                        {/* Folder Preview Area */}
-                                        <div className="w-full aspect-[4/3] relative overflow-hidden bg-gradient-to-br from-primary/5 to-primary/10 flex items-center justify-center group-hover:from-primary/10 group-hover:to-primary/15 transition-colors">
-                                            <FolderIcon className="w-20 h-20 text-primary/40 fill-primary/10 transition-transform duration-500 group-hover:scale-110" />
-                                                {dragOverFolderId === folder.id && (
-                                                    <motion.div
-                                                        initial={{ opacity: 0 }}
-                                                        animate={{ opacity: 1 }}
-                                                        className="absolute inset-0 bg-primary/20 backdrop-blur-[1px] flex items-center justify-center"
+                                                    <span className="hidden sm:block text-xs text-muted-foreground">—</span>
+                                                    <span className="hidden lg:block text-xs text-muted-foreground">{fmtDate(folder.createdAt)}</span>
+                                                    <div className="flex items-center justify-end gap-0.5 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                                                        <button onClick={(e) => { e.stopPropagation(); openContextMenu(e as any, { id: folder.id, type: 'folder', name: folder.name }); }}
+                                                            className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted" aria-label="Más acciones">
+                                                            <MoreIcon className="w-4 h-4" />
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+
+                                        {filteredFiles.map(file => {
+                                            const on = isSel(file.id);
+                                            return (
+                                                <div
+                                                    key={file.id}
+                                                    draggable
+                                                    onDragStartCapture={(e) => handleDragStart(e, file.id, 'file')}
+                                                    onDragEnd={handleDragEnd}
+                                                    ref={(el) => { if (el) itemRefs.current.set(file.id, el); else itemRefs.current.delete(file.id); }}
+                                                    onClick={() => setPreviewFile(file)}
+                                                    onContextMenu={(e) => openContextMenu(e, { id: file.id, type: 'file', name: file.originalName })}
+                                                    className={cn(rowBase, "cursor-pointer",
+                                                        on ? "bg-primary/[0.07]" : "hover:bg-muted/50",
+                                                        movingItemIds.includes(file.id) && "opacity-40")}
+                                                >
+                                                    {tick(on, (e) => toggleItemSelection(file.id, 'file', e as any), cn(!on && "sm:opacity-0 sm:group-hover:opacity-100"))}
+                                                    <div className="flex items-center gap-3 min-w-0">
+                                                        <div className="w-8 h-8 rounded-lg overflow-hidden bg-muted/60 shrink-0 ring-1 ring-border/40">
+                                                            {thumb(file, "sm")}
+                                                        </div>
+                                                        <div className="min-w-0">
+                                                            <p className="text-sm font-medium text-foreground truncate" title={file.originalName}>{file.originalName}</p>
+                                                            <p className="text-[11px] text-muted-foreground truncate sm:hidden">{formatSize(file.size)} · {fmtDate(file.createdAt)}</p>
+                                                            {file.owner && (file.owner.displayName || file.owner.username) && (
+                                                                <p className="hidden sm:block text-[11px] text-muted-foreground truncate">{file.owner.displayName || file.owner.username}</p>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                    <span className="hidden sm:block text-xs text-muted-foreground tabular-nums">{formatSize(file.size)}</span>
+                                                    <span className="hidden lg:block text-xs text-muted-foreground">{fmtDate(file.createdAt)}</span>
+                                                    <div className="flex items-center justify-end gap-0.5 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                                                        {fileActions(file, true)}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                );
+                            }
+
+                            // ---------------------------------------------------------------- GRID
+                            return (
+                                <div className="space-y-8 selection-zone">
+                                    {(filteredFolders.length > 0 || showBackFolderItem) && (
+                                        <section>
+                                            <h2 className="text-xs font-semibold text-muted-foreground mb-3 px-0.5">Carpetas</h2>
+                                            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-3">
+                                                {showBackFolderItem && (
+                                                    <div
+                                                        key="__folder_back_grid__"
+                                                        onDragOver={handleDragOver}
+                                                        onDragOverCapture={() => setDragOverFolderId(parentFolderId)}
+                                                        onDragEnter={() => setDragOverFolderId(parentFolderId)}
+                                                        onDrop={(e) => handleDrop(e, parentFolderId)}
+                                                        onClick={() => navigateBack(backTargetIndex)}
+                                                        className={cn("flex items-center gap-3 h-14 px-3 rounded-xl border border-dashed border-border cursor-pointer text-muted-foreground hover:bg-muted/40 hover:text-foreground transition-colors",
+                                                            dragOverFolderId === parentFolderId && "border-primary bg-primary/10 text-primary")}
                                                     >
-                                                        <div className="px-3 py-1.5 rounded-xl bg-background/90 border border-primary/30 text-xs font-bold text-primary">
-                                                            Soltar para mover aquí
-                                                        </div>
-                                                    </motion.div>
+                                                        <ChevronLeft className="w-4 h-4" />
+                                                        <span className="text-sm font-medium">{dragOverFolderId === parentFolderId ? 'Soltar aquí' : 'Atrás'}</span>
+                                                    </div>
                                                 )}
-
-                                            {/* Folder Badge */}
-                                            <div className="absolute top-3 right-3 px-2 py-1 rounded-md bg-primary/80 backdrop-blur-sm text-white text-[10px] font-semibold uppercase tracking-wider">
-                                                {t("common.folder")}
-                                            </div>
-
-                                            {/* Actions Overlay */}
-                                            <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 via-black/50 to-transparent opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-all duration-300">
-                                                <div className="flex items-center justify-center gap-2">
-                                                    <button onClick={(e) => { e.stopPropagation(); navigateToFolder(folder); }} className="p-2.5 bg-white/90 dark:bg-background/90 rounded-xl shadow-lg hover:bg-white text-primary transition-colors touch-manipulation" title="Open">
-                                                        <ChevronRight className="w-4 h-4" />
-                                                    </button>
-                                                    <button onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        if (!canRename) return notifyBlocked("No tienes permiso para renombrar carpetas.", "rename_files");
-                                                        confirmRename(folder.id, folder.name, 'folder');
-                                                    }} className={cn("p-2.5 bg-white/90 dark:bg-background/90 rounded-xl shadow-lg transition-colors touch-manipulation", canRename ? "hover:bg-white text-foreground" : "text-foreground/40 cursor-not-allowed")} title={t("common.rename")}>
-                                                        <Edit2 className="w-4 h-4" />
-                                                    </button>
-                                                    <button onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        if (!canDelete) return notifyBlocked("No tienes permiso para eliminar carpetas.", "delete_files");
-                                                        confirmDelete(folder.id, folder.name, 'folder');
-                                                    }} className={cn("p-2.5 bg-white/90 dark:bg-background/90 rounded-xl shadow-lg transition-colors touch-manipulation", canDelete ? "hover:bg-red-50 text-red-500" : "text-red-500/40 cursor-not-allowed")} title="Delete">
-                                                        <Trash2 className="w-4 h-4" />
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        
-                                        {/* Folder Info */}
-                                        <div className="w-full p-3 bg-background/80 backdrop-blur-sm">
-                                            <h3 className="text-[12px] sm:text-[13px] font-semibold text-foreground truncate w-full mb-1">{folder.name}</h3>
-                                            <p className="text-[9px] text-muted-foreground/60">{new Date(folder.createdAt).toLocaleDateString()}</p>
-                                        </div>
-                                    </motion.div>
-                                ))}
-                                {filteredFiles.map(file => (
-                                    <motion.div
-                                        key={file.id}
-                                        draggable
-                                        onDragStartCapture={(e) => handleDragStart(e, file.id, 'file')}
-                                        onDragEnd={handleDragEnd}
-                                        onDrop={(e: any) => handleDrop(e, null)}
-                                        whileDrag={{ scale: 1.05, opacity: 0.8, rotate: -2 }}
-                                        className={cn(
-                                            "group cursor-grab active:cursor-grabbing notion-card flex flex-col items-center p-0 relative overflow-hidden transition-all duration-150",
-                                            selectedFile === file.id && "ring-4 ring-primary/5 border-primary/40 shadow-xl",
-                                            selectedItems.find(i => i.id === file.id) && "ring-2 ring-primary/40 bg-primary/5",
-                                            movingItemIds.includes(file.id) && "opacity-40 scale-95 translate-x-3"
-                                        )}
-                                        ref={(el) => { if (el) itemRefs.current.set(file.id, el); else itemRefs.current.delete(file.id); }}
-                                        onClick={() => setPreviewFile(file)}
-                                        onContextMenu={(e) => openContextMenu(e, { id: file.id, type: 'file', name: file.originalName })}
-                                    >
-                                        {/* Grid Checkbox Overlay */}
-                                        <div
-                                            onClick={(e) => toggleItemSelection(file.id, 'file', e)}
-                                            className={cn(
-                                                "absolute top-3 left-3 z-20 transition-all",
-                                                selectedItems.find(i => i.id === file.id)
-                                                    ? "w-6 h-6 rounded-full bg-primary border-primary text-white flex items-center justify-center shadow-lg"
-                                                    : "w-6 h-6 rounded-full bg-white/90 dark:bg-background/90 border-2 border-white dark:border-border opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-hover:border-primary/40 shadow-sm"
-                                            )}
-                                        >
-                                            {selectedItems.find(i => i.id === file.id) && <CheckCircle className="w-4 h-4" />}
-                                        </div>
-                                        
-                                        {/* Preview Area - Improved */}
-                                        <div className="w-full aspect-[4/3] relative overflow-hidden bg-gradient-to-br from-muted/30 to-muted/10">
-                                            {/* Media Elements (always in DOM to trigger load events) */}
-                                            {previews[file.id] && file.mimeType.startsWith('image/') && !previewFailed[file.id] && (
-                                                <img 
-                                                    src={previews[file.id]} 
-                                                    alt={file.originalName || 'Preview'} 
-                                                    crossOrigin="use-credentials"
-                                                    draggable={false}
-                                                    className={cn("w-full h-full object-cover transition-all duration-500 group-hover:scale-110", loadingPreviews[file.id] ? "opacity-0" : "opacity-100")}
-                                                    onLoad={() => {
-                                                        clearPreviewTimer(file.id);
-                                                        setPreviewFailed((prev) => ({ ...prev, [file.id]: false }));
-                                                        setLoadingPreviews((prev) => ({ ...prev, [file.id]: false }));
-                                                    }}
-                                                    onError={() => {
-                                                        clearPreviewTimer(file.id);
-                                                        setPreviewFailed((prev) => ({ ...prev, [file.id]: true }));
-                                                        setLoadingPreviews((prev) => ({ ...prev, [file.id]: false }));
-                                                    }}
-                                                />
-                                            )}
-                                            {previews[file.id] && file.mimeType.startsWith('video/') && !previewFailed[file.id] && (
-                                                <video 
-                                                    src={previews[file.id]} 
-                                                    crossOrigin="use-credentials"
-                                                    draggable={false}
-                                                    className={cn("w-full h-full object-cover transition-all duration-500 group-hover:scale-110 bg-black", loadingPreviews[file.id] ? "opacity-0" : "opacity-100")}
-                                                    muted 
-                                                    playsInline 
-                                                    preload="metadata" 
-                                                    onLoadedData={() => {
-                                                        clearPreviewTimer(file.id);
-                                                        setPreviewFailed((prev) => ({ ...prev, [file.id]: false }));
-                                                        setLoadingPreviews((prev) => ({ ...prev, [file.id]: false }));
-                                                    }}
-                                                    onError={() => {
-                                                        clearPreviewTimer(file.id);
-                                                        setPreviewFailed((prev) => ({ ...prev, [file.id]: true }));
-                                                        setLoadingPreviews((prev) => ({ ...prev, [file.id]: false }));
-                                                    }}
-                                                />
-                                            )}
-                                            
-                                            {/* Loader Overlay */}
-                                            {loadingPreviews[file.id] && (
-                                                <div className="absolute inset-0 flex items-center justify-center bg-muted/20">
-                                                    <div className="relative">
-                                                        <div className="w-10 h-10 border-3 border-primary/30 border-t-primary rounded-full animate-spin"></div>
-                                                        <div className="absolute inset-0 flex items-center justify-center">
-                                                            <div className="w-4 h-4 bg-primary/20 rounded-full animate-pulse"></div>
+                                                {filteredFolders.map(folder => {
+                                                    const on = isSel(folder.id);
+                                                    const over = dragOverFolderId === folder.id;
+                                                    return (
+                                                        <div
+                                                            key={folder.id}
+                                                            draggable
+                                                            onDragStartCapture={(e) => handleDragStart(e, folder.id, 'folder')}
+                                                            onDragEnd={handleDragEnd}
+                                                            onDragOver={handleDragOver}
+                                                            onDragOverCapture={() => setDragOverFolderId(folder.id)}
+                                                            onDragEnter={() => setDragOverFolderId(folder.id)}
+                                                            onDrop={(e) => handleDrop(e, folder.id)}
+                                                            ref={(el) => { if (el) itemRefs.current.set(folder.id, el); else itemRefs.current.delete(folder.id); }}
+                                                            onClick={() => navigateToFolder(folder)}
+                                                            onContextMenu={(e) => openContextMenu(e, { id: folder.id, type: 'folder', name: folder.name })}
+                                                            className={cn(
+                                                                "group relative flex items-center gap-3 h-14 pl-3 pr-1.5 rounded-xl border bg-background cursor-pointer transition-all",
+                                                                on ? "border-primary/60 bg-primary/[0.06] ring-1 ring-primary/30" : "border-border hover:border-foreground/20 hover:shadow-sm",
+                                                                over && "border-primary bg-primary/10 ring-2 ring-primary/40",
+                                                                movingItemIds.includes(folder.id) && "opacity-40"
+                                                            )}
+                                                        >
+                                                            <div className="relative w-8 h-8 shrink-0">
+                                                                <FolderIcon className={cn("w-8 h-8 text-amber-500 fill-amber-500/25 transition-opacity", on && "opacity-0")} />
+                                                                {tick(on, (e) => toggleItemSelection(folder.id, 'folder', e as any), cn("absolute inset-0 m-auto", !on && "opacity-0 group-hover:opacity-100"))}
+                                                            </div>
+                                                            <div className="min-w-0 flex-1">
+                                                                <p className="text-sm font-medium text-foreground truncate" title={folder.name}>{over ? 'Soltar para mover aquí' : folder.name}</p>
+                                                                <p className="text-[11px] text-muted-foreground">{fmtDate(folder.createdAt)}</p>
+                                                            </div>
+                                                            <button onClick={(e) => { e.stopPropagation(); openContextMenu(e as any, { id: folder.id, type: 'folder', name: folder.name }); }}
+                                                                className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted md:opacity-0 md:group-hover:opacity-100 transition-opacity" aria-label="Más acciones">
+                                                                <MoreIcon className="w-4 h-4" />
+                                                            </button>
                                                         </div>
-                                                    </div>
-                                                </div>
-                                            )}
-
-                                            {/* Fallback Icon for non-media files or failed preview */}
-                                            {!loadingPreviews[file.id] && (!previews[file.id] || previewFailed[file.id] || (!file.mimeType.startsWith('image/') && !file.mimeType.startsWith('video/'))) && (
-                                                <div className="absolute inset-0 flex items-center justify-center">
-                                                    <div className="w-16 h-16 rounded-2xl bg-muted/50 flex items-center justify-center text-muted-foreground/60 group-hover:text-primary transition-colors">
-                                                        {getFileIcon(file.mimeType || '', "w-10 h-10")}
-                                                    </div>
-                                                </div>
-                                            )}
-
-                                            {/* File Type Badge */}
-                                            <div className="absolute top-3 right-3 px-2 py-1 rounded-md bg-black/60 backdrop-blur-sm text-white text-[10px] font-semibold uppercase tracking-wider">
-                                                {file.mimeType.split('/')[1]?.slice(0, 4) || 'FILE'}
+                                                    );
+                                                })}
                                             </div>
+                                        </section>
+                                    )}
 
-                                            {/* Actions Overlay - Always visible on mobile, hover on desktop */}
-                                            <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 via-black/50 to-transparent opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-all duration-300">
-                                                <div className="flex items-center justify-center gap-2">
-                                                    <button onClick={(e) => { e.stopPropagation(); handleDownload(file.id); }} className="p-2.5 bg-white/90 dark:bg-background/90 rounded-xl shadow-lg hover:bg-white text-foreground transition-colors touch-manipulation" title="Download">
-                                                        <Download className="w-4 h-4" />
-                                                    </button>
-                                                    <button onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        if (!canShareFiles) return notifyBlocked("No tienes permiso para compartir archivos.", "share_files");
-                                                        confirmCreateLink(file.id);
-                                                    }} className={cn("p-2.5 bg-white/90 dark:bg-background/90 rounded-xl shadow-lg transition-colors touch-manipulation", canShareFiles ? "hover:bg-white text-primary" : "text-primary/40 cursor-not-allowed")} title="Share">
-                                                        <LinkIcon className="w-4 h-4" />
-                                                    </button>
-                                                    <button onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        if (!canRename) return notifyBlocked("No tienes permiso para renombrar archivos.", "rename_files");
-                                                        confirmRename(file.id, file.originalName, 'file');
-                                                    }} className={cn("p-2.5 bg-white/90 dark:bg-background/90 rounded-xl shadow-lg transition-colors touch-manipulation", canRename ? "hover:bg-white text-foreground" : "text-foreground/40 cursor-not-allowed")} title={t("common.rename")}>
-                                                        <Edit2 className="w-4 h-4" />
-                                                    </button>
-                                                    <button onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        if (!canDelete) return notifyBlocked("No tienes permiso para eliminar archivos.", "delete_files");
-                                                        confirmDelete(file.id, file.originalName, 'file');
-                                                    }} className={cn("p-2.5 bg-white/90 dark:bg-background/90 rounded-xl shadow-lg transition-colors touch-manipulation", canDelete ? "hover:bg-red-50 text-red-500" : "text-red-500/40 cursor-not-allowed")} title="Delete">
-                                                        <Trash2 className="w-4 h-4" />
-                                                    </button>
-                                                </div>
+                                    {filteredFiles.length > 0 && (
+                                        <section>
+                                            <h2 className="text-xs font-semibold text-muted-foreground mb-3 px-0.5">Archivos</h2>
+                                            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-3 sm:gap-4">
+                                                {filteredFiles.map(file => {
+                                                    const on = isSel(file.id);
+                                                    return (
+                                                        <div
+                                                            key={file.id}
+                                                            draggable
+                                                            onDragStartCapture={(e) => handleDragStart(e, file.id, 'file')}
+                                                            onDragEnd={handleDragEnd}
+                                                            ref={(el) => { if (el) itemRefs.current.set(file.id, el); else itemRefs.current.delete(file.id); }}
+                                                            onClick={() => setPreviewFile(file)}
+                                                            onContextMenu={(e) => openContextMenu(e, { id: file.id, type: 'file', name: file.originalName })}
+                                                            className={cn(
+                                                                "group relative rounded-xl border bg-background overflow-hidden cursor-pointer transition-all",
+                                                                on ? "border-primary/60 ring-2 ring-primary/30" : "border-border hover:border-foreground/20 hover:shadow-md hover:-translate-y-px",
+                                                                movingItemIds.includes(file.id) && "opacity-40"
+                                                            )}
+                                                        >
+                                                            <div className="relative aspect-[4/3] bg-muted/40 overflow-hidden">
+                                                                {thumb(file, "lg")}
+                                                                {loadingPreviews[file.id] && <div className="absolute inset-0 bg-muted animate-pulse" />}
+                                                                <span className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded-md bg-background/85 backdrop-blur text-[10px] font-semibold tracking-wide text-foreground/80 ring-1 ring-border/50">
+                                                                    {extOf(file.originalName)}
+                                                                </span>
+                                                                {tick(on, (e) => toggleItemSelection(file.id, 'file', e as any), cn("absolute top-2 left-2 shadow-sm", !on && "md:opacity-0 md:group-hover:opacity-100"))}
+                                                                <div className="absolute top-1.5 right-1.5 flex gap-0.5 p-0.5 rounded-lg bg-background/90 backdrop-blur shadow-sm ring-1 ring-border/50 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+                                                                    {fileActions(file, true)}
+                                                                </div>
+                                                            </div>
+                                                            <div className="px-3 py-2.5">
+                                                                <p className="text-[13px] font-medium text-foreground truncate" title={file.originalName}>{file.originalName}</p>
+                                                                <p className="text-[11px] text-muted-foreground mt-0.5 tabular-nums">{formatSize(file.size)} · {fmtDate(file.createdAt)}</p>
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
                                             </div>
-                                        </div>
-                                        
-                                        {/* File Info */}
-                                        <div className="w-full p-3 bg-background/80 backdrop-blur-sm">
-                                            <h3 className="text-[12px] sm:text-[13px] font-semibold text-foreground truncate w-full mb-1">{file.originalName}</h3>
-                                            <p className="text-[10px] text-muted-foreground truncate mb-1">
-                                                {`Subido por ${file.owner?.displayName || file.owner?.username || "unknown"}`}
-                                            </p>
-                                            <div className="flex items-center justify-between">
-                                                <p className="text-[10px] text-muted-foreground font-medium">{formatSize(file.size)}</p>
-                                                <p className="text-[9px] text-muted-foreground/60">{new Date(file.createdAt).toLocaleDateString()}</p>
-                                            </div>
-                                        </div>
-                                    </motion.div>
-                                ))}
-                            </div>
-                        )}
+                                        </section>
+                                    )}
+                                </div>
+                            );
+                        })()}
                     </div>
                 )
             }
@@ -1786,7 +1675,11 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
                         isOpen={createLinkModalOpen}
                         onClose={() => setCreateLinkModalOpen(false)}
                         fileId={linkFileId}
-                        onSuccess={handleLinkSuccess}
+                        targetType={linkTargetType}
+                        itemName={linkTargetType === 'folder'
+                            ? folders.find((f: any) => f.id === linkFileId)?.name
+                            : files.find((f: any) => f.id === linkFileId)?.originalName}
+                        mimeType={linkTargetType === 'file' ? files.find((f: any) => f.id === linkFileId)?.mimeType : undefined}
                     />
                 )
             }
@@ -1828,6 +1721,16 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
                                 className="w-full text-left px-2.5 py-2 text-sm rounded-lg hover:bg-muted/40"
                             >
                                 Renombrar
+                            </button>
+                            <button
+                                onClick={() => {
+                                    if (!canShareFiles) return notifyBlocked("No tienes permiso para compartir.", "share_files");
+                                    confirmCreateLink(contextMenu.target.id, 'folder');
+                                    setContextMenu(null);
+                                }}
+                                className="w-full text-left px-2.5 py-2 text-sm rounded-lg hover:bg-muted/40"
+                            >
+                                Compartir
                             </button>
                             <button
                                 onClick={() => {
@@ -1898,6 +1801,18 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
             )}
 
 
+            <ConfirmModal
+                isOpen={bulkConfirmOpen}
+                onClose={() => setBulkConfirmOpen(false)}
+                onConfirm={() => { setBulkConfirmOpen(false); handleBulkDelete(); }}
+                type="danger"
+                title={`¿Eliminar ${selectedItems.length} ${selectedItems.length === 1 ? 'elemento' : 'elementos'}?`}
+                message={selectedItems.some(i => i.type === 'folder')
+                    ? 'Las carpetas se eliminarán con todo su contenido. Esta acción no se puede deshacer.'
+                    : 'Esta acción no se puede deshacer.'}
+                confirmText="Eliminar"
+            />
+
             {/* Bulk Actions Floating Bar */}
             {mounted && createPortal(
                 <AnimatePresence>
@@ -1919,7 +1834,7 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
                                 <Button
                                     variant="ghost"
                                     size="sm"
-                                    onClick={handleBulkDelete}
+                                    onClick={() => setBulkConfirmOpen(true)}
                                     className="h-9 px-4 rounded-xl hover:bg-red-500/10 hover:text-red-500 transition-all gap-2"
                                 >
                                     <Trash2 className="w-4 h-4" />

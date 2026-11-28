@@ -80,11 +80,17 @@ export function PreviewModal({ file, isOpen, onClose }: PreviewModalProps) {
 
                 if (isTextFile) {
                     try {
-                        const res = await axios.get(`${API}/api/files/${file.id}/download`, {
+                        // Only the first 512 KB: previewing a multi-GB log must not freeze the tab.
+                        const LIMIT = 512 * 1024;
+                        const res = await axios.get(`${API}/api/files/${file.id}/preview`, {
                             withCredentials: true,
                             responseType: 'text',
+                            headers: { Range: `bytes=0-${LIMIT - 1}` },
                         });
-                        setTextContent(res.data);
+                        const total = Number(String(res.headers['content-range'] || '').split('/')[1] || 0);
+                        setTextContent(total > LIMIT
+                            ? `${res.data}\n\n… (vista previa limitada a los primeros 512 KB de ${(total / 1048576).toFixed(1)} MB — descarga el archivo para verlo entero)`
+                            : res.data);
                     } catch {
                         const res = await axios.get(`${API}/api/files/${file.id}/preview`, { withCredentials: true });
                         setUrl(res.data?.url || `${API}/api/files/${file.id}/preview`);

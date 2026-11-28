@@ -1,15 +1,13 @@
 "use client";
 
+// Legacy URL (/s/:id/raw) handed out by older versions: forward to the real content endpoint.
 import { use, useEffect } from "react";
-import axios from "axios";
+import { API_BASE } from "@/lib/share";
 
-export default function EmbedPage({ params }: { params: Promise<{ linkId: string }> }) {
+export default function LegacyRawRedirect({ params }: { params: Promise<{ linkId: string }> }) {
     const { linkId } = use(params);
-
     useEffect(() => {
-        // Redirect to the raw API endpoint
-        window.location.href = `/api/links/${linkId}/raw`;
+        window.location.replace(`${API_BASE}/api/links/${encodeURIComponent(linkId)}/raw${window.location.search}`);
     }, [linkId]);
-
     return null;
 }
