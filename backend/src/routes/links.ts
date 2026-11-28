@@ -87,7 +87,9 @@ const verifyRateLimiter = rateLimit({
     standardHeaders: true,
     legacyHeaders: false,
     message: { message: 'Too many attempts, please try again later' },
-    skipSuccessfulRequests: false,
+    // Only wrong passwords count. Every visit to a share page calls /verify (it also
+    // counts the view), so counting successes made links "disappear" after ~10 opens.
+    skipSuccessfulRequests: true,
 });
 
 /** Moderate limiter for public download/raw endpoints */

@@ -8,7 +8,7 @@ import { FileGlyph, FilePreview } from "@/components/SharePreview";
 import { VideoPlayer } from "@/components/media/VideoPlayer";
 import { ImageViewer } from "@/components/media/ImageViewer";
 import { AudioPlayer } from "@/components/media/AudioPlayer";
-import { API_BASE, PublicLinkInfo, contentUrl, formatSize, loadToken, previewKind } from "@/lib/share";
+import { getWithRetry, API_BASE, PublicLinkInfo, contentUrl, formatSize, loadToken, previewKind } from "@/lib/share";
 
 export default function EmbedPage({ params }: { params: Promise<{ linkId: string }> }) {
     const { linkId } = use(params);
@@ -17,7 +17,7 @@ export default function EmbedPage({ params }: { params: Promise<{ linkId: string
     const [token, setToken] = useState<string | null>(null);
 
     useEffect(() => {
-        axios.get(`${API_BASE}/api/links/${linkId}`)
+        getWithRetry(`${API_BASE}/api/links/${linkId}`)
             .then(res => {
                 const meta: PublicLinkInfo = res.data;
                 setInfo(meta);

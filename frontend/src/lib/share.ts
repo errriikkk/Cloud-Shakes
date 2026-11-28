@@ -92,3 +92,20 @@ export function sanitizeHtml(html: string): string {
     walk(root);
     return root.innerHTML;
 }
+
+/**
+ * GET with retries for transient failures (429, 5xx, network) so a busy or restarting
+ * server is never shown to visitors as "link not found". 404/410 are returned at once.
+ */
+export async function getWithRetry<T = any>(url: string, attempts = 5): Promise<{ data: T }> {
+    const axios = (await import("axios")).default;
+    for (let i = 0; ; i++) {
+        try {
+            return await axios.get<T>(url);
+        } catch (err: any) {
+            const s = err?.response?.status;
+            if (s === 404 || s === 410 || i >= attempts) throw err;
+            await new Promise(r => setTimeout(r, Math.min(8000, 800 * 2 ** i)));
+        }
+    }
+}

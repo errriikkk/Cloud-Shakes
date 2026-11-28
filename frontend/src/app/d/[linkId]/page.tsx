@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/Input";
 import { TipTapEditor } from "@/components/editor/TipTapEditor";
 import { BuiltWithBadge } from "@/components/BuiltWithBadge";
 import { useBranding } from "@/lib/branding";
-import { API_BASE, PublicLinkInfo, sanitizeHtml } from "@/lib/share";
+import { getWithRetry, API_BASE, PublicLinkInfo, sanitizeHtml } from "@/lib/share";
 
 interface DocumentData { id: string; title: string; content: any; updatedAt: string }
 
@@ -32,7 +32,7 @@ export default function PublicDocumentPage({ params }: { params: Promise<{ linkI
     }, [linkId]);
 
     useEffect(() => {
-        axios.get(`${API_BASE}/api/links/${linkId}`)
+        getWithRetry(`${API_BASE}/api/links/${linkId}`)
             .then(async res => {
                 setInfo(res.data);
                 if (res.data.type !== 'document') { window.location.replace(`/s/${linkId}`); return; }

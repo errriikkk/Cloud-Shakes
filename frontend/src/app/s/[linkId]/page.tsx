@@ -19,7 +19,7 @@ import {
     API_BASE, PublicFile, PublicLinkInfo, clearToken, contentUrl, formatSize, loadToken, previewKind, saveToken,
 } from "@/lib/share";
 
-type State = 'loading' | 'locked' | 'ready' | 'expired' | 'notfound';
+type State = 'loading' | 'locked' | 'ready' | 'expired' | 'notfound' | 'unavailable';
 
 interface FolderView {
     folder: { id: string; name: string };
@@ -91,10 +91,13 @@ export default function PublicLinkPage({ params }: { params: Promise<{ linkId: s
         }
     }, [info, linkId, loadFolder]);
 
+    const [reloadKey, setReloadKey] = useState(0);
     useEffect(() => {
-        (async () => {
+        let cancelled = false;
+        const run = async (attempt: number): Promise<void> => {
             try {
                 const res = await axios.get(`${API_BASE}/api/links/${linkId}`);
+                if (cancelled) return;
                 const meta: PublicLinkInfo = res.data;
                 setInfo(meta);
                 if (meta.type === 'document') { window.location.replace(`/d/${linkId}`); return; }
@@ -113,11 +116,21 @@ export default function PublicLinkPage({ params }: { params: Promise<{ linkId: s
                 }
                 setState('locked');
             } catch (err: any) {
-                setState(err?.response?.status === 410 ? 'expired' : 'notfound');
+                if (cancelled) return;
+                const status = err?.response?.status;
+                // Only a definitive answer from the server means the link is gone.
+                if (status === 404) { setState('notfound'); return; }
+                if (status === 410) { setState('expired'); return; }
+                // 429 / 5xx / network (e.g. during a server restart): retry with backoff.
+                if (attempt < 5) { setTimeout(() => !cancelled && run(attempt + 1), Math.min(8000, 800 * 2 ** attempt)); return; }
+                setState('unavailable');
             }
-        })();
+        };
+        setState('loading');
+        run(0);
+        return () => { cancelled = true; };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [linkId]);
+    }, [linkId, reloadKey]);
 
     useEffect(() => {
         if (state === 'ready' && info?.type === 'folder' && folderId !== null) {
@@ -193,6 +206,19 @@ export default function PublicLinkPage({ params }: { params: Promise<{ linkId: s
                     {autoDownloading && (
                         <a href={contentUrl(linkId, 'download', { token })} className="text-sm text-primary hover:underline">{t.download}</a>
                     )}
+                </div>
+            </PageShell>
+        );
+    }
+
+    if (state === 'unavailable') {
+        return (
+            <PageShell header={header} footer={footer}>
+                <div className="max-w-md mx-auto mt-16 bg-background border border-border/60 rounded-2xl p-10 text-center shadow-sm">
+                    <div className="w-12 h-12 rounded-xl bg-muted flex items-center justify-center mx-auto mb-5"><Loader2 className="w-6 h-6 text-muted-foreground" /></div>
+                    <h1 className="text-lg font-semibold text-foreground">{locale === 'en' ? 'Temporarily unavailable' : 'No disponible ahora mismo'}</h1>
+                    <p className="text-sm text-muted-foreground mt-2">{locale === 'en' ? 'The server is busy or restarting. The link is still valid.' : 'El servidor está ocupado o reiniciándose. El enlace sigue siendo válido.'}</p>
+                    <Button className="mt-6 rounded-xl" onClick={() => setReloadKey(k => k + 1)}>{locale === 'en' ? 'Try again' : 'Reintentar'}</Button>
                 </div>
             </PageShell>
         );
