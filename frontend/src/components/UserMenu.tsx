@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronsUpDown, LogOut, Settings, ShieldCheck, Users } from "lucide-react";
+import { ChevronsUpDown, LogOut, Settings, ShieldCheck, Users, Sun, Moon, Monitor } from "lucide-react";
+import { useTheme, type ThemePreference } from "@/lib/theme";
 import { AccessDialog, RoleBadge } from "@/components/SectionAccessPanel";
 import { cn } from "@/lib/utils";
 
@@ -32,6 +33,7 @@ function Avatar({ user, size = "md" }: { user: any; size?: "md" | "lg" }) {
 export function UserMenu({ user, logout, onNavigate }: Props) {
     const [open, setOpen] = useState(false);
     const [accessOpen, setAccessOpen] = useState(false);
+    const { preference, setPreference } = useTheme();
     const ref = useRef<HTMLDivElement>(null);
     const canManageTeam = user.isAdmin || user.permissions?.includes("manage_users") || user.permissions?.includes("manage_roles");
 
@@ -65,6 +67,18 @@ export function UserMenu({ user, logout, onNavigate }: Props) {
                                 <p className="text-sm font-semibold text-foreground truncate">{user.displayName || user.username}</p>
                                 <p className="text-xs text-muted-foreground truncate">@{user.username}</p>
                                 <RoleBadge className="mt-1" />
+                            </div>
+                        </div>
+                        <div className="h-px bg-border/70 my-1" />
+                        <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                            <span className="text-sm text-foreground/90">Tema</span>
+                            <div className="flex items-center rounded-md border border-border p-0.5" role="radiogroup" aria-label="Tema">
+                                {([["light", Sun, "Claro"], ["dark", Moon, "Oscuro"], ["system", Monitor, "Sistema"]] as [ThemePreference, any, string][]).map(([value, Icon, label]) => (
+                                    <button key={value} role="radio" aria-checked={preference === value} title={label} onClick={() => setPreference(value)}
+                                        className={cn("p-1.5 rounded transition-colors", preference === value ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground")}>
+                                        <Icon className="w-3.5 h-3.5" />
+                                    </button>
+                                ))}
                             </div>
                         </div>
                         <div className="h-px bg-border/70 my-1" />

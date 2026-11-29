@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 148 32" width="148" height="32">
+  <rect width="32" height="32" rx="8" fill="#ffffff"/>
+  <path d="M21.5 8.5H13.75a3.75 3.75 0 0 0 0 7.5h4.5a3.75 3.75 0 0 1 0 7.5H10.5" fill="none" stroke="#0b0b0c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="44" y="22.5" fill="#ffffff" font-family="Inter, 'SF Pro Display', system-ui, sans-serif" font-size="18" font-weight="650" letter-spacing="2.6">SHAKES</text>
+</svg>

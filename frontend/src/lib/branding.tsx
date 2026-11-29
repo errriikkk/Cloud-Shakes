@@ -9,7 +9,7 @@ type Branding = {
 };
 
 const DEFAULT_BRANDING: Branding = {
-    cloudName: "Cloud Shakes",
+    cloudName: "SHAKES",
     logoUrl: "/logo-512.png",
 };
 

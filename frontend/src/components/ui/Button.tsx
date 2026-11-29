@@ -12,14 +12,14 @@ const buttonVariants = cva(
                 default:
                     "bg-primary text-primary-foreground shadow-sm hover:opacity-90 border border-transparent",
                 destructive:
-                    "bg-red-50 text-red-600 hover:bg-red-100 border border-red-100",
+                    "bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/15 border border-red-500/20",
                 outline:
-                    "border border-border/60 bg-transparent shadow-sm hover:bg-muted hover:text-foreground",
+                    "border border-border bg-background shadow-xs hover:bg-muted hover:text-foreground",
                 secondary:
                     "bg-muted text-foreground shadow-sm hover:bg-muted/80",
                 ghost: "hover:bg-muted hover:text-foreground border border-transparent",
                 link: "text-primary underline-offset-4 hover:underline",
-                premium: "bg-primary text-white shadow-xl shadow-primary/10 hover:opacity-90",
+                premium: "bg-primary text-primary-foreground shadow-sm hover:opacity-90",
             },
             size: {
                 default: "h-9 px-4 py-2",

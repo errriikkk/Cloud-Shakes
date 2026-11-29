@@ -1604,7 +1604,7 @@ export default function SettingsPage() {
 
                         <Link
                             href="/dashboard/settings/team"
-                            className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white rounded-xl font-bold text-sm hover:brightness-110 transition-all"
+                            className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-xl font-bold text-sm hover:brightness-110 transition-all"
                         >
                             <Users className="w-4 h-4" />
                             {t("settings.manageTeam") || "Manage Team"}

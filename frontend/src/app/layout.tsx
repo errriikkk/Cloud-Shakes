@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
 import { Providers } from "@/components/Providers";
+import { themeBootScript } from "@/lib/theme";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -10,22 +11,28 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "Cloud Shakes — Tu Espacio Privado Premium",
-  description: "Almacenamiento en la nube privado, seguro y de alto rendimiento para tus archivos.",
+  title: { default: "SHAKES", template: "%s · SHAKES" },
+  description: "Tu nube privada: archivos, documentos y proyectos en un solo lugar.",
   manifest: "/manifest.json",
   icons: {
-    icon: "/favicon.ico",
-    apple: "/logo-192.png",
+    icon: [
+      { url: "/brand/favicon.svg", type: "image/svg+xml" },
+      { url: "/favicon.ico", sizes: "32x32 48x48" },
+    ],
+    apple: "/brand/apple-touch-icon.png",
   },
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "Shakes CLOUD",
+    title: "SHAKES",
   },
 };
 
 export const viewport = {
-  themeColor: "#0a0a0a",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
+    { media: "(prefers-color-scheme: dark)", color: "#09090a" },
+  ],
   width: "device-width",
   initialScale: 1,
   maximumScale: 1,
@@ -38,7 +45,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="es" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeBootScript }} />
+      </head>
       <body className={`${inter.variable} font-sans antialiased`}>
         <Providers>
           {children}

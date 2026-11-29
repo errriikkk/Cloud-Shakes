@@ -110,6 +110,7 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
     const searchParams = useSearchParams();
     const folderParam = searchParams.get('folder');
     const previewParam = searchParams.get('preview');
+    const actionParam = searchParams.get('action');
     const [path, setPath] = useState<{ id: string | null, name: string }[]>([{ id: null, name: t("files.myUnit") }]);
 
     // Modal states
@@ -914,6 +915,17 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
             target,
         });
     };
+
+    // Deep links from the command palette: ?action=upload | new-folder
+    useEffect(() => {
+        if (!actionParam) return;
+        if (actionParam === 'upload' && canUploadFiles) setIsUploadOpen(true);
+        if (actionParam === 'new-folder' && canCreateFolders) setCreateFolderOpen(true);
+        const params = new URLSearchParams(searchParams.toString());
+        params.delete('action');
+        router.replace(`/dashboard/files${params.toString() ? `?${params}` : ''}`);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [actionParam]);
 
     // Keyboard navigation: Backspace = up, Ctrl/Cmd+A = select all, Delete = delete selection,
     // Enter = open the single selected item, Escape = clear selection.

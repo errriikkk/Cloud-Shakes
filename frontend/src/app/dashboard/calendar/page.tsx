@@ -572,7 +572,7 @@ export default function CalendarPage() {
                             blockedPermission="create_events"
                             blockedReason="No tienes permiso para crear eventos."
                             title={canCreateEvents() ? t("calendar.newEvent") : t("chat.noPermission")}
-                            className="h-8 px-3 bg-primary hover:bg-primary/90 text-white text-xs font-medium rounded-lg gap-1.5 shrink-0"
+                            className="h-8 px-3 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium rounded-lg gap-1.5 shrink-0"
                         >
                             <Plus className="w-3.5 h-3.5" />
                             <span className="hidden sm:inline">Nuevo evento</span>
@@ -715,7 +715,7 @@ export default function CalendarPage() {
                                                     <div className="flex items-center justify-between mb-1">
                                                         <div className={cn(
                                                             "h-6 w-6 flex items-center justify-center rounded-full text-xs font-medium",
-                                                            isToday(day) ? "bg-primary text-white" : isCurrent ? (isWeekend ? "text-rose-400" : "text-foreground/80") : "text-muted-foreground/50"
+                                                            isToday(day) ? "bg-primary text-primary-foreground" : isCurrent ? (isWeekend ? "text-rose-400" : "text-foreground/80") : "text-muted-foreground/50"
                                                         )}>
                                                             {format(day, "d")}
                                                         </div>
@@ -777,7 +777,7 @@ export default function CalendarPage() {
                                                     </div>
                                                     <div className={cn(
                                                         "mt-1 h-7 w-7 rounded-full flex items-center justify-center text-sm font-semibold mx-auto",
-                                                        isToday(day) ? "bg-primary text-white" : isWknd ? "text-rose-500" : "text-foreground/80"
+                                                        isToday(day) ? "bg-primary text-primary-foreground" : isWknd ? "text-rose-500" : "text-foreground/80"
                                                     )}>
                                                         {format(day, "d")}
                                                     </div>
@@ -858,7 +858,7 @@ export default function CalendarPage() {
                                     <div className="border-b border-border/60 bg-muted/40 px-4 py-3 flex items-center gap-4">
                                         <div className={cn(
                                             "h-10 w-10 rounded-full flex items-center justify-center text-xl font-bold",
-                                            isToday(currentDate) ? "bg-primary text-white" : "bg-muted-foreground/20 text-foreground/80"
+                                            isToday(currentDate) ? "bg-primary text-primary-foreground" : "bg-muted-foreground/20 text-foreground/80"
                                         )}>
                                             {format(currentDate, "d")}
                                         </div>
@@ -1051,7 +1051,7 @@ export default function CalendarPage() {
                                                     !inMonth && "text-muted-foreground/40",
                                                     inMonth && !selected && !isToday(day) && (isWknd ? "text-rose-400 hover:bg-rose-50" : "text-muted-foreground hover:bg-muted"),
                                                     isToday(day) && !selected && "text-primary font-semibold",
-                                                    selected && "bg-primary text-white font-semibold"
+                                                    selected && "bg-primary text-primary-foreground font-semibold"
                                                 )}
                                             >
                                                 {format(day, "d")}
@@ -1130,7 +1130,7 @@ export default function CalendarPage() {
                                         {canEditEvents() && (
                                             <button
                                                 onClick={(e) => handleOpenEdit(e, selectedEvent)}
-                                                className="w-full h-7 rounded-md bg-primary text-white text-[11px] font-medium hover:bg-primary/90 transition-colors"
+                                                className="w-full h-7 rounded-md bg-primary text-primary-foreground text-[11px] font-medium hover:bg-primary/90 transition-colors"
                                             >
                                                 Edit event
                                             </button>
@@ -1241,7 +1241,7 @@ export default function CalendarPage() {
                                     <div className="flex gap-2">
                                         <button
                                             onClick={(e) => handleOpenEdit(e as unknown as React.MouseEvent, selectedEvent)}
-                                            className="flex-1 h-10 rounded-xl bg-primary text-white text-sm font-medium hover:bg-primary/90 transition-colors"
+                                            className="flex-1 h-10 rounded-xl bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 transition-colors"
                                         >
                                             Edit event
                                         </button>

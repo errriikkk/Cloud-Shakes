@@ -5,7 +5,8 @@ import { useAuth } from "@/context/AuthContext";
 import {
     Loader2, LogOut, HardDrive, Link as LinkIcon,
     Menu, X, Cloud, Database, Folder, ChevronDown, ChevronRight,
-    StickyNote, Calendar, MoreHorizontal, Search, Home, BarChart3, Settings, Image as ImageIcon, Video, MessageSquare, Activity, Zap, Puzzle
+    StickyNote, Calendar, MoreHorizontal, Search, Home, BarChart3, Settings, Image as ImageIcon, Video, MessageSquare, Activity, Zap, Puzzle,
+    PanelLeftClose, PanelLeftOpen
 } from "lucide-react";
 
 import Link from "next/link";
@@ -16,7 +17,9 @@ import { cn } from "@/lib/utils";
 import { motion, AnimatePresence } from "framer-motion";
 import axios from "axios";
 import { API_ENDPOINTS } from "@/lib/api";
-import { SearchModal } from "@/components/SearchModal";
+import { CommandPalette } from "@/components/CommandPalette";
+import { BrandMark } from "@/components/brand/Logo";
+import { visibleSections, isActive } from "@/lib/navigation";
 import { PwaInstallPrompt } from "@/components/PwaInstallPrompt";
 import { NotificationPanel } from "@/components/NotificationPanel";
 import { UploadProgress } from "@/components/UploadProgress";
@@ -33,62 +36,6 @@ function formatBytes(bytes: number): string {
     const sizes = ["B", "KB", "MB", "GB", "TB"];
     const i = Math.floor(Math.log(bytes) / Math.log(k));
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
-}
-
-interface NavItemProps {
-    href: string;
-    icon: any;
-    label: string;
-    folders?: any[];
-    onSelect: () => void;
-}
-
-function NavItem({ href, icon: Icon, label, folders, onSelect }: NavItemProps) {
-    const pathname = usePathname();
-    const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
-        "/dashboard": true
-    });
-
-    const isActive = pathname === href || (pathname.startsWith(href + "/") && href !== "/dashboard/home" && href !== "/dashboard/files") || (href === "/dashboard/home" && pathname === "/dashboard/home") || (href === "/dashboard/files" && (pathname === "/dashboard" || pathname === "/dashboard/files"));
-
-    return (
-        <div className="relative">
-            <Link
-                href={href}
-                onClick={onSelect}
-                className={cn(
-                    "relative flex items-center gap-3 px-3 py-2 rounded-lg text-[13.5px] font-medium transition-colors duration-150",
-                    isActive
-                        ? "bg-primary/10 text-primary before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[3px] before:rounded-full before:bg-primary"
-                        : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-                    folders && folders.length > 0 && "justify-between"
-                )}
-            >
-                <div className="flex items-center gap-3 flex-1">
-                    <Icon className={cn("w-[18px] h-[18px]", isActive ? "text-primary" : "text-muted-foreground/80")} />
-                    <span>{label}</span>
-                </div>
-                {folders && folders.length > 0 && (
-                    <ChevronDown className={cn("w-4 h-4 transition-transform", expandedSections[href] && "rotate-180")} />
-                )}
-            </Link>
-            {folders && folders.length > 0 && expandedSections[href] && (
-                <div className="ml-4 mt-1 space-y-0.5">
-                    {folders.slice(0, 5).map((folder: any) => (
-                        <Link
-                            key={folder.id}
-                            href={`/dashboard/files?folder=${folder.id}`}
-                            onClick={onSelect}
-                            className="flex items-center gap-2 px-3 py-1.5 rounded-md text-xs text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-                        >
-                            <Folder className="w-3.5 h-3.5" />
-                            <span className="truncate max-w-[120px]">{folder.name}</span>
-                        </Link>
-                    ))}
-                </div>
-            )}
-        </div>
-    );
 }
 
 interface SidebarContentProps {
@@ -108,14 +55,8 @@ interface SidebarContentProps {
     logout: () => void;
     pluginSidebarSections: { pluginName: string; title: string; href: string }[];
     pluginSidebarWidgets: { pluginName: string; html: string; styles?: string }[];
-}
-
-function sanitizePluginMarkup(input: string): string {
-    return input
-        .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
-        .replace(/\son\w+="[^"]*"/gi, "")
-        .replace(/\son\w+='[^']*'/gi, "")
-        .replace(/javascript:/gi, "");
+    collapsed?: boolean;
+    onToggleCollapsed?: () => void;
 }
 
 function SidebarContent({
@@ -125,7 +66,6 @@ function SidebarContent({
     setIsSearchOpen,
     setMobileSidebarOpen,
     user,
-    filesFolders,
     loading,
     storagePercent,
     isCritical,
@@ -135,172 +75,155 @@ function SidebarContent({
     logout,
     pluginSidebarSections,
     pluginSidebarWidgets,
+    collapsed = false,
+    onToggleCollapsed,
 }: SidebarContentProps) {
+    const pathname = usePathname();
+    const sections = visibleSections(user);
+    const close = () => setMobileSidebarOpen(false);
+
     return (
         <div className="flex flex-col h-full">
             {/* Brand */}
-            <div className="p-5 flex items-center justify-between">
-                <Link href="/dashboard/home" className="flex items-center gap-3 group">
-                    <div className="w-9 h-9 bg-primary/10 rounded-xl flex items-center justify-center text-primary shrink-0 transition-transform group-hover:scale-105 overflow-hidden">
-                        <img src={logoUrl || "/logo-512.png"} alt={cloudName} className="w-full h-full object-cover" />
-                    </div>
-                    <div className="flex flex-col">
-                        <span className="text-sm font-bold tracking-tight">{cloudName}</span>
-                        <span className="text-[10px] text-muted-foreground font-medium uppercase tracking-widest -mt-0.5">{t("nav.workspace")}</span>
-                    </div>
+            <div className={cn("h-14 flex items-center shrink-0", collapsed ? "justify-center px-2" : "justify-between pl-4 pr-2")}>
+                <Link href="/dashboard/home" className="flex items-center gap-2.5 min-w-0" onClick={close} title={cloudName}>
+                    <BrandMark logoUrl={logoUrl} className="w-7 h-7" />
+                    {!collapsed && (
+                        /^(shakes|cloud shakes)$/i.test(cloudName)
+                            ? <span className="text-[12px] font-semibold tracking-[0.2em] text-foreground">SHAKES</span>
+                            : <span className="text-sm font-semibold truncate">{cloudName}</span>
+                    )}
                 </Link>
-                <button onClick={() => setMobileSidebarOpen(false)} className="md:hidden p-2 text-muted-foreground hover:text-foreground rounded-lg hover:bg-muted transition-colors">
-                    <X className="w-5 h-5" />
-                </button>
+                {!collapsed && (
+                    <>
+                        <button onClick={close} className="md:hidden p-2 text-muted-foreground hover:text-foreground rounded-md hover:bg-muted" aria-label="Cerrar menú">
+                            <X className="w-5 h-5" />
+                        </button>
+                        {onToggleCollapsed && (
+                            <button onClick={onToggleCollapsed} className="hidden md:inline-flex p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted" aria-label="Contraer barra lateral" title="Contraer barra lateral">
+                                <PanelLeftClose className="w-4 h-4" />
+                            </button>
+                        )}
+                    </>
+                )}
             </div>
 
-            {/* Search button */}
-            <div className="px-4 mb-3">
+            {/* Search / command palette */}
+            <div className={cn("shrink-0 mb-2", collapsed ? "px-2" : "px-3")}>
                 <button
-                    onClick={() => { setIsSearchOpen(true); setMobileSidebarOpen(false); }}
-                    className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-sm text-muted-foreground/60 bg-muted/40 border border-border/40 hover:bg-muted hover:text-muted-foreground transition-all"
+                    onClick={() => { setIsSearchOpen(true); close(); }}
+                    title="Buscar (Ctrl+K)"
+                    className={cn("w-full flex items-center gap-2 h-8 rounded-md text-[13px] text-muted-foreground border border-border bg-background hover:text-foreground hover:border-foreground/20 transition-colors",
+                        collapsed ? "justify-center" : "px-2.5")}
                 >
-                    <Search className="w-4 h-4" />
-                    <span className="flex-1 text-left">{t("common.search")}</span>
-                    <kbd className="hidden md:inline-flex text-[10px] font-bold bg-background border border-border/60 rounded-md px-1.5 py-0.5 text-muted-foreground/50">⌘⇧P</kbd>
+                    <Search className="w-3.5 h-3.5" />
+                    {!collapsed && <><span className="flex-1 text-left">Buscar</span><kbd className="kbd hidden md:inline-flex">Ctrl K</kbd></>}
                 </button>
             </div>
 
-            {/* Navigation */}
-            <nav className="flex-1 px-3 space-y-0.5 overflow-y-auto no-scrollbar">
-                <NavItem href="/dashboard/home" icon={Home} label={t("nav.home")} onSelect={() => setMobileSidebarOpen(false)} />
-
-                <div className="h-px bg-border/40 my-2 mx-2" />
-
-                {(user.isAdmin || user.permissions?.includes('view_files')) && (
-                    <NavItem href="/dashboard/files" icon={HardDrive} label={t("nav.files")} folders={filesFolders} onSelect={() => setMobileSidebarOpen(false)} />
-                )}
-                
-                {(user.isAdmin || user.permissions?.includes('view_notes')) && (
-                    <NavItem href="/dashboard/notes" icon={StickyNote} label={t("nav.notes")} onSelect={() => setMobileSidebarOpen(false)} />
-                )}
-                {(user.isAdmin || user.permissions?.includes('view_documents')) && (
-                    <NavItem href="/dashboard/documents" icon={Folder} label={t("nav.documents") || "Documents"} onSelect={() => setMobileSidebarOpen(false)} />
-                )}
-                {(user.isAdmin || user.permissions?.includes('view_calendar')) && (
-                    <NavItem href="/dashboard/calendar" icon={Calendar} label={t("nav.calendar")} onSelect={() => setMobileSidebarOpen(false)} />
-                )}
-                {(user.isAdmin || user.permissions?.includes('view_chat')) && (
-                    <NavItem href="/dashboard/chat" icon={MessageSquare} label={t("nav.chat")} onSelect={() => setMobileSidebarOpen(false)} />
-                )}
-
-                <div className="h-px bg-border/40 my-2 mx-2" />
-
-                {(user.isAdmin || user.permissions?.includes('view_links')) && (
-                    <NavItem href="/dashboard/links" icon={LinkIcon} label={t("nav.shared")} onSelect={() => setMobileSidebarOpen(false)} />
-                )}
-                {(user.isAdmin || user.permissions?.includes('view_gallery')) && (
-                    <NavItem href="/dashboard/gallery" icon={ImageIcon} label={t("nav.gallery")} onSelect={() => setMobileSidebarOpen(false)} />
-                )}
-                {(user.isAdmin || user.permissions?.includes('view_statistics')) && (
-                    <NavItem href="/dashboard/statistics" icon={BarChart3} label={t("nav.statistics")} onSelect={() => setMobileSidebarOpen(false)} />
-                )}
-                {(user.isAdmin || user.permissions?.includes('view_activity')) && (
-                    <NavItem href="/dashboard/activity" icon={Activity} label={t("nav.activity") || "Activity Log"} onSelect={() => setMobileSidebarOpen(false)} />
-                )}
-                {(user.isAdmin || user.permissions?.includes('view_plugins')) && (
-                    <NavItem href="/dashboard/plugins" icon={Zap} label="Plugins" onSelect={() => setMobileSidebarOpen(false)} />
-                )}
-                {pluginSidebarSections.length > 0 && (
-                    <div className="ml-7 mt-1 space-y-0.5">
-                        {pluginSidebarSections.map((section) => (
-                            <Link
-                                key={`${section.pluginName}:${section.href}`}
-                                href={section.href}
-                                onClick={() => setMobileSidebarOpen(false)}
-                                className="flex items-center gap-2 px-3 py-1.5 rounded-md text-xs text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-                            >
-                                <ChevronRight className="w-3 h-3" />
-                                <span className="truncate max-w-[150px]">{section.title}</span>
-                            </Link>
-                        ))}
+            {/* Navigation by category */}
+            <nav className={cn("flex-1 overflow-y-auto no-scrollbar pb-3", collapsed ? "px-2" : "px-2.5")} aria-label="Principal">
+                {sections.map((section, si) => (
+                    <div key={section.id} className={cn(si > 0 && "mt-4")}>
+                        {collapsed
+                            ? si > 0 && <div className="h-px bg-border mx-2 mb-3" />
+                            : <p className="px-2.5 mb-1 text-[11px] font-medium text-muted-foreground/80">{section.label}</p>}
+                        <ul className="space-y-px">
+                            {section.items.map(item => {
+                                const active = isActive(pathname, item.href);
+                                const Icon = item.icon;
+                                return (
+                                    <li key={item.href}>
+                                        <Link
+                                            href={item.href}
+                                            onClick={close}
+                                            title={collapsed ? item.label : undefined}
+                                            aria-current={active ? "page" : undefined}
+                                            className={cn(
+                                                "relative flex items-center gap-2.5 h-8 rounded-md text-[13.5px] transition-colors",
+                                                collapsed ? "justify-center" : "px-2.5",
+                                                active ? "bg-muted text-foreground font-medium" : "text-muted-foreground hover:text-foreground hover:bg-muted/60",
+                                            )}
+                                        >
+                                            {active && !collapsed && <span className="absolute -left-2.5 top-1.5 bottom-1.5 w-[2px] rounded-full bg-foreground" />}
+                                            <Icon className={cn("w-4 h-4 shrink-0", active ? "text-foreground" : "text-muted-foreground")} strokeWidth={active ? 2.2 : 1.8} />
+                                            {!collapsed && <span className="truncate">{item.label}</span>}
+                                        </Link>
+                                        {item.href === "/dashboard/plugins" && !collapsed && pluginSidebarSections.length > 0 && (
+                                            <ul className="ml-6 mt-px border-l border-border pl-2 space-y-px">
+                                                {pluginSidebarSections.map(section => (
+                                                    <li key={`${section.pluginName}:${section.href}`}>
+                                                        <Link href={section.href} onClick={close}
+                                                            className={cn("flex items-center h-7 px-2 rounded-md text-[12.5px] truncate transition-colors",
+                                                                pathname === section.href ? "text-foreground bg-muted" : "text-muted-foreground hover:text-foreground hover:bg-muted/60")}>
+                                                            {section.title}
+                                                        </Link>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        )}
+                                    </li>
+                                );
+                            })}
+                        </ul>
                     </div>
-                )}
-                {/* Settings should never disappear for a signed-in user.
-                   Fine-grained settings blocks are still gated inside the Settings page. */}
-                <NavItem href="/dashboard/settings" icon={Settings} label={t("nav.settings")} onSelect={() => setMobileSidebarOpen(false)} />
+                ))}
 
-                {pluginSidebarWidgets.length > 0 && (
-                    <div className="mt-2 space-y-2 px-2">
+                {!collapsed && pluginSidebarWidgets.length > 0 && (
+                    <div className="mt-4 space-y-2 px-1">
                         {pluginSidebarWidgets.map((widget) => {
-                             const iframeSrcDoc = `
-                               <!DOCTYPE html>
-                               <html>
-                                 <head>
-                                   <meta charset="utf-8">
-                                   <style>
-                                     body { margin: 0; padding: 0; font-family: -apple-system, system-ui, sans-serif; color: #fff; }
-                                     ${widget.styles || ''}
-                                   </style>
-                                   <script>
-                                     // Provide a sandboxed API proxy via postMessage
-                                     window.cloudLocal = {
-                                        invoke: function(action, payload) {
-                                           window.parent.postMessage({ type: 'PLUGIN_ACTION', plugin: '${widget.pluginName}', action, payload }, '*');
-                                        }
-                                     };
-                                   </script>
-                                 </head>
-                                 <body>
-                                    ${widget.html}
-                                 </body>
-                               </html>
-                             `;
-                             return (
-                               <div key={widget.pluginName} className="rounded-lg border border-border/60 bg-muted/20 overflow-hidden h-40">
-                                   <iframe 
-                                       sandbox="allow-scripts allow-popups"
-                                       className="w-full h-full border-0 bg-transparent"
-                                       srcDoc={iframeSrcDoc}
-                                       title={`${widget.pluginName} widget`}
-                                   />
-                               </div>
-                             );
+                            const iframeSrcDoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:0;padding:0;font-family:-apple-system,system-ui,sans-serif;}${widget.styles || ''}</style><script>window.cloudLocal={invoke:function(action,payload){window.parent.postMessage({type:'PLUGIN_ACTION',plugin:'${widget.pluginName}',action,payload},'*')}};<\/script></head><body>${widget.html}</body></html>`;
+                            return (
+                                <div key={widget.pluginName} className="rounded-lg border border-border bg-muted/30 overflow-hidden h-40">
+                                    <iframe sandbox="allow-scripts allow-popups" className="w-full h-full border-0 bg-transparent" srcDoc={iframeSrcDoc} title={`${widget.pluginName} widget`} />
+                                </div>
+                            );
                         })}
                     </div>
                 )}
             </nav>
 
-            {/* Storage Usage + User Info */}
-            <div className="p-3 border-t border-border mt-auto space-y-3">
+            {/* Storage + user */}
+            <div className={cn("border-t border-border shrink-0 space-y-2", collapsed ? "p-2" : "p-2.5")}>
                 {loading ? (
-                    <div className="space-y-3">
-                        <Skeleton className="h-3 w-20" />
-                        <Skeleton className="h-2 w-full rounded-full" />
-                        <Skeleton className="h-3 w-24" />
-                    </div>
+                    <Skeleton className="h-14 w-full rounded-lg" />
+                ) : collapsed ? (
+                    <>
+                        <Link href="/dashboard/statistics" title={`${t("nav.storage")}: ${Math.round(storagePercent)}%`} className="flex justify-center py-1">
+                            <div className="relative w-7 h-7">
+                                <svg viewBox="0 0 36 36" className="w-7 h-7 -rotate-90">
+                                    <circle cx="18" cy="18" r="15" fill="none" className="stroke-muted" strokeWidth="4" />
+                                    <circle cx="18" cy="18" r="15" fill="none" strokeWidth="4" strokeLinecap="round"
+                                        className={isCritical ? "stroke-red-500" : isWarning ? "stroke-amber-500" : "stroke-foreground"}
+                                        strokeDasharray={`${(storagePercent / 100) * 94.2} 94.2`} />
+                                </svg>
+                            </div>
+                        </Link>
+                        {onToggleCollapsed && (
+                            <button onClick={onToggleCollapsed} className="w-full flex justify-center p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted" aria-label="Expandir barra lateral" title="Expandir barra lateral">
+                                <PanelLeftOpen className="w-4 h-4" />
+                            </button>
+                        )}
+                    </>
                 ) : (
                     <>
-                        {/* Storage */}
-                        <Link href="/dashboard/statistics" className="block rounded-xl border border-border/60 bg-muted/20 hover:bg-muted/40 transition-colors p-3 space-y-2">
-                            <div className="flex items-center justify-between">
-                                <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                                    <Database className="w-3.5 h-3.5 text-muted-foreground" /> {t("nav.storage")}
-                                </span>
-                                <span className={cn("text-[11px] font-semibold tabular-nums", isCritical ? "text-red-600" : isWarning ? "text-amber-600" : "text-muted-foreground")}>
-                                    {Math.round(storagePercent)}%
+                        <Link href="/dashboard/statistics" onClick={close} className="block rounded-lg px-2.5 py-2 hover:bg-muted/60 transition-colors">
+                            <div className="flex items-center justify-between text-[12px]">
+                                <span className="text-muted-foreground">{t("nav.storage")}</span>
+                                <span className={cn("tabular-nums font-medium", isCritical ? "text-red-600" : isWarning ? "text-amber-600" : "text-foreground")}>
+                                    {formatBytes(storageUsed)} <span className="text-muted-foreground font-normal">/ {storageLimit === null ? "—" : formatBytes(storageLimit)}</span>
                                 </span>
                             </div>
-                            <div className="w-full h-1.5 bg-muted rounded-full overflow-hidden">
+                            <div className="mt-1.5 w-full h-1 bg-muted rounded-full overflow-hidden">
                                 <motion.div
                                     initial={{ width: 0 }}
                                     animate={{ width: `${storagePercent}%` }}
-                                    transition={{ duration: 0.8, ease: "circOut" }}
-                                    className={cn("h-full rounded-full", isCritical ? "bg-red-500" : isWarning ? "bg-amber-500" : "bg-primary")}
+                                    transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }}
+                                    className={cn("h-full rounded-full", isCritical ? "bg-red-500" : isWarning ? "bg-amber-500" : "bg-foreground")}
                                 />
                             </div>
-                            <p className="text-[11px] text-muted-foreground tabular-nums">
-                                {formatBytes(storageUsed)} de {storageLimit === null ? "—" : formatBytes(storageLimit)}
-                            </p>
                         </Link>
-
-                        {/* User menu (profile, team & roles, access, sign out) */}
-                        <UserMenu user={user} logout={logout} onNavigate={() => setMobileSidebarOpen(false)} />
+                        <UserMenu user={user} logout={logout} onNavigate={close} />
                     </>
                 )}
             </div>
@@ -314,6 +237,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     const { t } = useTranslation();
     const { cloudName, logoUrl } = useBranding();
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+    const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+    useEffect(() => { setSidebarCollapsed(localStorage.getItem("shakes-sidebar") === "collapsed"); }, []);
+    const toggleSidebar = useCallback(() => {
+        setSidebarCollapsed(c => { localStorage.setItem("shakes-sidebar", c ? "expanded" : "collapsed"); return !c; });
+    }, []);
     const [storageUsed, setStorageUsed] = useState<number>(0);
     const [storageLimit, setStorageLimit] = useState<number | null>(null);
     const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -458,9 +386,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
-            if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
+            const k = e.key.toLowerCase();
+            if ((e.ctrlKey || e.metaKey) && (k === 'k' || (e.shiftKey && k === 'p'))) {
                 e.preventDefault();
-                setIsSearchOpen(true);
+                setIsSearchOpen(o => !o);
             }
         };
         const handleFolderUpdate = () => {
@@ -521,13 +450,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             </AnimatePresence>
             <AnimatePresence>
                 {mobileSidebarOpen && (
-                    <motion.aside initial={{ x: -280 }} animate={{ x: 0 }} exit={{ x: -280 }} transition={{ ease: "circOut", duration: 0.2 }} className="fixed inset-y-0 left-0 w-72 bg-sidebar border-r border-border z-50 md:hidden flex flex-col" data-marquee-ignore="true">
+                    <motion.aside initial={{ x: -288 }} animate={{ x: 0 }} exit={{ x: -288 }} transition={{ ease: [0.22, 1, 0.36, 1], duration: 0.22 }} className="fixed inset-y-0 left-0 w-72 bg-sidebar border-r border-border z-50 md:hidden flex flex-col" data-marquee-ignore="true">
                         <SidebarContent logoUrl={logoUrl} cloudName={cloudName} t={t} setIsSearchOpen={setIsSearchOpen} setMobileSidebarOpen={setMobileSidebarOpen} user={user} filesFolders={filesFolders} loading={loading} storagePercent={storagePercent} isCritical={isCritical} isWarning={isWarning} storageUsed={storageUsed} storageLimit={storageLimit} logout={logout} pluginSidebarSections={pluginSidebarSections} pluginSidebarWidgets={pluginSidebarWidgets} />
                     </motion.aside>
                 )}
             </AnimatePresence>
-            <aside className="hidden md:flex w-64 bg-sidebar border-r border-border flex-col shrink-0 h-full" data-marquee-ignore="true">
-                <SidebarContent logoUrl={logoUrl} cloudName={cloudName} t={t} setIsSearchOpen={setIsSearchOpen} setMobileSidebarOpen={setMobileSidebarOpen} user={user} filesFolders={filesFolders} loading={loading} storagePercent={storagePercent} isCritical={isCritical} isWarning={isWarning} storageUsed={storageUsed} storageLimit={storageLimit} logout={logout} pluginSidebarSections={pluginSidebarSections} pluginSidebarWidgets={pluginSidebarWidgets} />
+            <aside className={cn("hidden md:flex bg-sidebar border-r border-border flex-col shrink-0 h-full transition-[width] duration-200 ease-out", sidebarCollapsed ? "w-[60px]" : "w-60")} data-marquee-ignore="true">
+                <SidebarContent logoUrl={logoUrl} cloudName={cloudName} t={t} setIsSearchOpen={setIsSearchOpen} setMobileSidebarOpen={setMobileSidebarOpen} user={user} filesFolders={filesFolders} loading={loading} storagePercent={storagePercent} isCritical={isCritical} isWarning={isWarning} storageUsed={storageUsed} storageLimit={storageLimit} logout={logout} pluginSidebarSections={pluginSidebarSections} pluginSidebarWidgets={pluginSidebarWidgets} collapsed={sidebarCollapsed} onToggleCollapsed={toggleSidebar} />
             </aside>
             <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
                 <header className={cn("h-12 border-b border-border flex items-center px-4 md:hidden bg-background shrink-0", isFullBleedRoute && "hidden")} data-marquee-ignore="true">
@@ -536,7 +465,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                             <button onClick={() => setMobileSidebarOpen(true)} className="text-muted-foreground hover:text-foreground p-1 -ml-1" data-marquee-ignore="true">
                                 <Menu className="w-5 h-5" data-marquee-ignore="true" />
                             </button>
-                            <span className="ml-3 font-semibold text-sm text-foreground flex-1">{cloudName}</span>
+                            <span className="ml-3 flex-1 flex items-center gap-2"><BrandMark logoUrl={logoUrl} className="w-6 h-6" /><span className="text-[12px] font-semibold tracking-[0.2em]">SHAKES</span></span>
                             <button onClick={() => setIsSearchOpen(true)} className="text-muted-foreground hover:text-foreground p-1">
                                 <Search className="w-5 h-5" />
                             </button>
@@ -556,7 +485,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     </Suspense>
                 </div>
             </main>
-            <SearchModal isOpen={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
+            <CommandPalette open={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
             <PwaInstallPrompt />
 
             {/* Generic Plugin Modal — UI fully injected by the plugin via its modal slot */}

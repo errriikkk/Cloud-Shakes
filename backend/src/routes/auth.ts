@@ -82,13 +82,15 @@ router.post('/login', loginLimiter, async (req, res, next) => {
                 maxAge: 15 * 60 * 1000, // 15 minutes
             });
 
-            // Refresh token cookie (7 days)
+            // Refresh token cookie: 7 days with "remember me" (default), otherwise a session
+            // cookie that the browser drops when it closes.
+            const remember = req.body?.remember !== false;
             res.cookie('refreshToken', refreshToken, {
                 httpOnly: true,
                 secure: isProduction,
                 sameSite: isProduction ? 'none' : 'lax',
                 domain: isProduction ? cookieDomain : undefined,
-                maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+                ...(remember ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}),
                 path: '/api/auth', // Only sent to auth endpoints
             });
 

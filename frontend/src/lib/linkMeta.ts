@@ -21,9 +21,10 @@ export async function fetchBrandName(): Promise<string> {
     try {
         const res = await fetch(`${INTERNAL_API}/api/branding`, { next: { revalidate: 300 } });
         const data = res.ok ? await res.json() : null;
-        return data?.cloudName || data?.name || "Cloud Shakes";
+        const name = data?.cloudName || data?.name || "SHAKES";
+        return /^cloud shakes$/i.test(name) ? "SHAKES" : name;
     } catch {
-        return "Cloud Shakes";
+        return "SHAKES";
     }
 }
 

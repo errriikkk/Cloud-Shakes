@@ -2,13 +2,13 @@ import { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
     return {
-        name: 'Cloud Shakes',
-        short_name: 'Shakes',
-        description: 'Almacenamiento en la nube privado, seguro y de alto rendimiento',
+        name: 'SHAKES',
+        short_name: 'SHAKES',
+        description: 'Tu nube privada: archivos, documentos y proyectos.',
         start_url: '/dashboard',
         display: 'standalone',
         background_color: '#ffffff',
-        theme_color: '#2383e2',
+        theme_color: '#0b0b0c',
         orientation: 'any',
         categories: ['productivity', 'utilities'],
         icons: [
@@ -23,6 +23,17 @@ export default function manifest(): MetadataRoute.Manifest {
                 sizes: '512x512',
                 type: 'image/png',
                 purpose: 'any',
+            },
+            {
+                src: '/brand/icon-maskable-512.png',
+                sizes: '512x512',
+                type: 'image/png',
+                purpose: 'maskable',
+            },
+            {
+                src: '/brand/favicon.svg',
+                sizes: 'any',
+                type: 'image/svg+xml',
             },
         ],
         shortcuts: [

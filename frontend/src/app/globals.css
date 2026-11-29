@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+/* `dark:` utilities follow the app theme (html.dark), not only the OS setting. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ==========================================================================
+   SHAKES design system — tokens
+   Every component reads these variables; changing the theme swaps them.
+   ========================================================================== */
 @theme {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -11,196 +18,180 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-surface: var(--surface);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
 
-  --font-sans: 'Inter', system-ui, sans-serif;
+  --font-sans: var(--font-inter), 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
 
-  --animate-shimmer: shimmer 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+
+  --shadow-xs: 0 1px 1px 0 rgb(0 0 0 / 0.03);
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.04), 0 1px 1px 0 rgb(0 0 0 / 0.02);
+  --shadow-md: 0 4px 12px -2px rgb(0 0 0 / 0.06), 0 2px 4px -2px rgb(0 0 0 / 0.04);
+  --shadow-lg: 0 12px 32px -8px rgb(0 0 0 / 0.10), 0 4px 8px -4px rgb(0 0 0 / 0.04);
+  --shadow-xl: 0 24px 60px -12px rgb(0 0 0 / 0.16);
+
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --animate-shimmer: shimmer 1.6s ease-in-out infinite;
+  --animate-fade-in: fade-in 0.25s var(--ease-out-soft) both;
+  --animate-rise: rise 0.32s var(--ease-out-soft) both;
 }
 
-@keyframes shimmer {
+@keyframes shimmer { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
-  0%,
-  100% {
-    opacity: 1;
-  }
-
-  50% {
-    opacity: 0.5;
-  }
-}
-
-/* Notion-inspired Light Palette */
+/* Light — white, very soft greys, black contrast */
 :root {
   --background: #ffffff;
-  --foreground: #37352f;
-
-  --sidebar: #f7f7f5;
-  --border: #edece9;
-
-  --primary: #2383e2;
+  --surface: #ffffff;
+  --foreground: #0b0b0c;
+  --sidebar: #fafafa;
+  --border: #ebebed;
+  --primary: #111113;
   --primary-foreground: #ffffff;
-
-  --muted: #f1f1ef;
-  --muted-foreground: #787774;
-
-  --accent: #ebf5fe;
-  --accent-foreground: #2383e2;
+  --muted: #f4f4f5;
+  --muted-foreground: #6e6e76;
+  --accent: #f1f1f3;
+  --accent-foreground: #111113;
+  --ring: rgb(17 17 19 / 0.18);
+  --success: #16a34a;
+  --warning: #d97706;
+  --danger: #dc2626;
 
   --radius: 0.5rem;
-
-  /* Safe areas for mobile */
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-top: env(safe-area-inset-top, 0px);
   --bottom-nav-height: 4rem;
+  color-scheme: light;
 }
 
-@layer base {
-  * {
-    @apply border-border;
-  }
+/* Dark — deep black, quiet greys, white contrast */
+.dark {
+  --background: #09090a;
+  --surface: #111113;
+  --foreground: #ededef;
+  --sidebar: #0d0d0e;
+  --border: #222226;
+  --primary: #f4f4f5;
+  --primary-foreground: #0b0b0c;
+  --muted: #18181b;
+  --muted-foreground: #9a9aa3;
+  --accent: #1d1d21;
+  --accent-foreground: #f4f4f5;
+  --ring: rgb(244 244 245 / 0.22);
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --danger: #f87171;
+  color-scheme: dark;
 
-  html,
-  body {
-    @apply bg-background text-foreground tracking-tight selection:bg-accent selection:text-accent-foreground;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  /* Compatibility layer: older components use the stock grey scale and bg-white.
+     Inverting the scale keeps them legible in dark mode until they are migrated. */
+  --color-gray-50: #111113;
+  --color-gray-100: #18181b;
+  --color-gray-200: #26262b;
+  --color-gray-300: #34343a;
+  --color-gray-400: #6e6e76;
+  --color-gray-500: #8e8e96;
+  --color-gray-600: #a9a9b1;
+  --color-gray-700: #c9c9cf;
+  --color-gray-800: #e2e2e6;
+  --color-gray-900: #f1f1f3;
+  --color-slate-50: #111113;
+  --color-slate-100: #18181b;
+  --color-slate-200: #26262b;
+  --color-slate-900: #f1f1f3;
+}
+.dark .bg-white { background-color: var(--surface); }
+.dark .bg-white\/80, .dark .bg-white\/90, .dark .bg-white\/95 { background-color: color-mix(in srgb, var(--surface) 92%, transparent); }
+.dark .border-white { border-color: var(--border); }
+
+@layer base {
+  * { @apply border-border; }
+
+  html, body {
+    @apply bg-background text-foreground selection:bg-foreground selection:text-background;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
     overscroll-behavior: none;
     height: 100%;
+    letter-spacing: -0.006em;
   }
 
-  /* Fix iOS viewport height */
-  html {
-    height: 100dvh;
+  html { height: 100dvh; }
+  body { height: 100dvh; overflow: hidden; }
+
+  /* Smooth theme switches without animating every property */
+  html.theme-transition, html.theme-transition * {
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease !important;
   }
 
-  body {
-    height: 100dvh;
-    overflow: hidden;
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
 @layer utilities {
   .notion-card {
-    @apply bg-background border border-border/60 rounded-[1.5rem] shadow-sm shadow-black/[0.04] transition-all duration-300 hover:shadow-xl hover:shadow-black/[0.06] hover:border-border;
+    @apply bg-background border border-border rounded-2xl shadow-xs transition-[box-shadow,border-color] duration-200 hover:shadow-md;
   }
-
   .notion-input {
-    @apply bg-muted/40 border border-border/60 rounded-xl px-4 py-2 focus:bg-background focus:ring-4 focus:ring-primary/5 focus:border-primary/40 outline-none transition-all placeholder:text-muted-foreground/50 text-sm font-medium;
+    @apply bg-background border border-border rounded-lg px-3.5 py-2 focus:ring-2 focus:ring-ring focus:border-foreground/30 outline-none transition placeholder:text-muted-foreground/60 text-sm;
   }
-
   .notion-button {
-    @apply bg-muted/60 hover:bg-muted text-foreground px-4 py-2 rounded-xl transition-all font-bold border border-transparent active:scale-[0.96] text-sm;
+    @apply bg-muted hover:bg-accent text-foreground px-3.5 py-2 rounded-lg transition font-medium border border-transparent active:scale-[0.98] text-sm;
   }
+  .glass { @apply bg-background/80 backdrop-blur-xl border border-border shadow-xs; }
+  .glass-subtle { @apply bg-background/60 backdrop-blur-md border border-border; }
 
-  .glass {
-    @apply bg-background/70 backdrop-blur-xl border border-border/40 shadow-sm shadow-black/[0.02];
-  }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+  .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 
-  .glass-subtle {
-    @apply bg-white/40 backdrop-blur-md border border-border/30;
-  }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 10px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted-foreground); }
 
-  /* Hide scrollbar but keep scroll functionality */
-  .no-scrollbar::-webkit-scrollbar {
-    display: none;
-  }
-
-  .no-scrollbar {
-    -ms-overflow-style: none;
-    scrollbar-width: none;
-  }
-
-  /* Minimal scrollbar */
-  ::-webkit-scrollbar {
-    width: 4px;
-    height: 4px;
-  }
-
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  ::-webkit-scrollbar-thumb {
-    background: var(--border);
-    border-radius: 10px;
-  }
-
-  ::-webkit-scrollbar-thumb:hover {
-    background: var(--muted-foreground);
-  }
-
-  /* Bottom safe area padding for iOS */
-  .pb-safe {
-    padding-bottom: calc(var(--bottom-nav-height) + var(--safe-bottom));
-  }
-
-  /* Content area that accounts for bottom nav on mobile */
-  .content-with-nav {
-    padding-bottom: calc(var(--bottom-nav-height) + var(--safe-bottom) + 2rem);
-  }
-
+  .pb-safe { padding-bottom: calc(var(--bottom-nav-height) + var(--safe-bottom)); }
+  .content-with-nav { padding-bottom: calc(var(--bottom-nav-height) + var(--safe-bottom) + 2rem); }
   @media (min-width: 768px) {
-    .content-with-nav {
-      padding-bottom: 0;
-    }
-
-    .pb-safe {
-      padding-bottom: 0;
-    }
+    .content-with-nav { padding-bottom: 0; }
+    .pb-safe { padding-bottom: 0; }
   }
+  .h-screen-dvh { height: 100dvh; height: -webkit-fill-available; }
 
-  /* DVH height */
-  .h-screen-dvh {
-    height: 100dvh;
-    height: -webkit-fill-available;
+  .kbd {
+    @apply inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded border border-border bg-muted text-[10px] font-medium text-muted-foreground font-sans;
   }
 }
 
-/* Typography for contentEditable */
 [contenteditable]:empty:before {
   content: attr(data-placeholder);
   color: var(--muted-foreground);
-  opacity: 0.3;
+  opacity: 0.4;
   cursor: text;
 }
 
-.prose h1 {
-  @apply text-3xl font-bold mb-4 mt-8 first:mt-0;
-}
-
-.prose h2 {
-  @apply text-2xl font-bold mb-3 mt-6;
-}
-
-.prose p {
-  @apply mb-4 leading-relaxed;
-}
-
-.prose ul {
-  @apply list-disc list-inside mb-4;
-}
-
-.prose ol {
-  @apply list-decimal list-inside mb-4;
-}
-
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-  }
-
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes slideUp {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
+.prose h1 { @apply text-3xl font-semibold tracking-tight mb-4 mt-8 first:mt-0; }
+.prose h2 { @apply text-2xl font-semibold tracking-tight mb-3 mt-6; }
+.prose p { @apply mb-4 leading-relaxed; }
+.prose ul { @apply list-disc list-inside mb-4; }
+.prose ol { @apply list-decimal list-inside mb-4; }

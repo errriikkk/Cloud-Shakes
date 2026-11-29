@@ -43,7 +43,7 @@ const readAcl = (content: any): AclEntry[] => {
   return acl.filter((a) => a && typeof a.userId === 'string' && typeof a.permission === 'string');
 };
 
-const hasDocAccess = (req: AuthRequest, doc: { ownerId: string; content: any }, need: AclPermission = 'read') => {
+export const hasDocAccess = (req: AuthRequest, doc: { ownerId: string; content: any }, need: AclPermission = 'read') => {
   if (req.user.isAdmin || req.user.id === doc.ownerId) return true;
   const ownPermission = readAcl(doc.content).find((a) => a.userId === req.user.id)?.permission as AclPermission | undefined;
   if (!ownPermission) return false;
