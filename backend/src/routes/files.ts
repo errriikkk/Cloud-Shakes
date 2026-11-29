@@ -1,4 +1,5 @@
 import express from 'express';
+import { trashFiles } from './drive';
 import busboy from 'busboy';
 import prisma from '../config/db';
 import { minioClient, BUCKET_NAME } from '../utils/storage';
@@ -26,7 +27,7 @@ router.get('/usage', protect, requirePermission('view_files'), async (req: AuthR
         const cloudSettings = await getCloudSettingsCached().catch(() => null);
         const result = await prisma.file.aggregate({
             // Storage limit is still per user (owner)
-            where: { ownerId: req.user.id },
+            where: { ownerId: req.user.id, deletedAt: undefined },
             _sum: { size: true },
         });
 
@@ -285,21 +286,9 @@ router.post('/bulk-delete', protect, requirePermission('delete_files'), async (r
             }
         });
 
-        for (const file of files) {
-            try {
-                await minioClient.removeObject(BUCKET_NAME, file.storedName);
-            } catch (err) {
-                console.error(`Failed to remove ${file.storedName} from MinIO during bulk delete:`, err);
-            }
-        }
-
-        await prisma.file.deleteMany({
-            where: {
-                id: { in: files.map(f => f.id) }
-            }
-        });
-
-        res.json({ message: `${files.length} files removed` });
+        // Moved to the trash (restorable for TRASH_RETENTION_DAYS)
+        const trashed = await trashFiles(files.map(f => f.id));
+        res.json({ message: `${trashed} files moved to trash`, trashed });
     } catch (err) {
         next(err);
     }
@@ -400,9 +389,8 @@ router.delete('/:id', protect, requirePermission('delete_files'), async (req: Au
             return res.status(403).json({ message: 'Not authorized' });
         }
 
-        await prisma.file.delete({
-            where: { id: req.params.id as string },
-        });
+        // Soft delete: the file goes to the trash and can be restored
+        await trashFiles([file.id]);
 
         // Log activity
         await createActivity(
@@ -414,9 +402,7 @@ router.delete('/:id', protect, requirePermission('delete_files'), async (req: Au
             file.originalName
         );
 
-        // Remove the object after the DB row: a dangling object is harmless, a dangling row is a broken file.
-        minioClient.removeObject(BUCKET_NAME, file.storedName).catch(e => console.error('[DELETE] object', e?.message));
-        res.json({ message: 'File removed' });
+        res.json({ message: 'File moved to trash', trashed: true });
     } catch (err) {
         next(err);
     }

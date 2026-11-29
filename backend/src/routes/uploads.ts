@@ -71,7 +71,8 @@ export function normaliseMime(mime: unknown): string {
 /** Usage and limit for a user, honouring the global cloud limit. limit === null means unlimited. */
 export async function getQuota(user: { id: string; storageLimit?: bigint | null }) {
     const settings = await getCloudSettingsCached().catch(() => null);
-    const agg = await prisma.file.aggregate({ where: { ownerId: user.id }, _sum: { size: true } });
+    // Trashed files still occupy disk until purged, so they count towards the quota
+    const agg = await prisma.file.aggregate({ where: { ownerId: user.id, deletedAt: undefined }, _sum: { size: true } });
     const used = BigInt(agg._sum.size ?? 0);
     const cloudLimit = settings ? settings.storageLimitBytes : undefined;
     const limit = cloudLimit === null ? null : BigInt(cloudLimit ?? (user.storageLimit ?? LIMITS.DEFAULT_STORAGE_LIMIT));

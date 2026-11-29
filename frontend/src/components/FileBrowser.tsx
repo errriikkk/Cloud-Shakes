@@ -328,15 +328,30 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
 
 
     useEffect(() => {
-        if (previewParam && files.length > 0) {
-            const file = files.find(f => f.id === previewParam);
-            if (file) {
-                setPreviewFile(file);
-            }
-        } else if (!previewParam) {
-            setPreviewFile(null);
-        }
-    }, [previewParam, files]);
+        if (!previewParam) { setPreviewFile(null); return; }
+        if (loading) return;
+        const file = files.find(f => f.id === previewParam);
+        if (file) { setPreviewFile(file); return; }
+        // Not on the current page (large folder, or opened from Recent/Favourites): fetch it.
+        let alive = true;
+        axios.get(`${API}/api/files/${previewParam}`, { withCredentials: true })
+            .then(res => { if (alive) setPreviewFile({ ...res.data, size: Number(res.data.size) }); })
+            .catch(() => {});
+        return () => { alive = false; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [previewParam, files, loading]);
+
+    const toggleStar = async (type: 'file' | 'folder', id: string) => {
+        const current = type === 'file' ? (files.find(f => f.id === id) as any)?.starred : (folders.find(f => f.id === id) as any)?.starred;
+        const starred = !current;
+        try {
+            await axios.post(`${API}/api/drive/star`, { type, id, starred }, { withCredentials: true });
+            if (type === 'file') setFiles(prev => prev.map(f => f.id === id ? ({ ...f, starred } as any) : f));
+            else setFolders(prev => prev.map(f => f.id === id ? ({ ...f, starred } as any) : f));
+        } catch { /* ignore: not the owner */ }
+    };
+    const isStarred = (type: 'file' | 'folder', id: string) =>
+        !!(type === 'file' ? (files.find(f => f.id === id) as any)?.starred : (folders.find(f => f.id === id) as any)?.starred);
 
     const navigateToFolder = (folder: FolderItem) => {
         setSelectedItems([]); // Clear selection on navigate
@@ -1568,9 +1583,9 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
                     ) : (
                         <>
                             <p className="text-sm text-muted-foreground font-medium">
-                                {t("common.confirmDelete").replace("{name}", itemToDelete?.name || "")}
-                                {itemToDelete?.type === 'folder' && t("common.folderDeleteWarning")}
-                                {t("common.irreversibleAction")}
+                                “{itemToDelete?.name}” se moverá a la papelera
+                                {itemToDelete?.type === 'folder' ? ' junto con todo su contenido' : ''}.
+                                {' '}Podrás restaurarlo durante 30 días desde Drive → Papelera.
                             </p>
                         </>
                     )}
@@ -1725,6 +1740,12 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
                                 Abrir carpeta
                             </button>
                             <button
+                                onClick={() => { toggleStar(contextMenu.target.type as any, contextMenu.target.id); setContextMenu(null); }}
+                                className="w-full text-left px-2.5 py-2 text-sm rounded-lg hover:bg-muted/40"
+                            >
+                                {isStarred(contextMenu.target.type as any, contextMenu.target.id) ? 'Quitar de favoritos' : 'Añadir a favoritos'}
+                            </button>
+                            <button
                                 onClick={() => {
                                     if (!canRename) return notifyBlocked("No tienes permiso para renombrar carpetas.", "rename_files");
                                     confirmRename(contextMenu.target.id, contextMenu.target.name, 'folder');
@@ -1766,6 +1787,12 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
                                 className="w-full text-left px-2.5 py-2 text-sm rounded-lg hover:bg-muted/40"
                             >
                                 Abrir vista previa
+                            </button>
+                            <button
+                                onClick={() => { toggleStar(contextMenu.target.type as any, contextMenu.target.id); setContextMenu(null); }}
+                                className="w-full text-left px-2.5 py-2 text-sm rounded-lg hover:bg-muted/40"
+                            >
+                                {isStarred(contextMenu.target.type as any, contextMenu.target.id) ? 'Quitar de favoritos' : 'Añadir a favoritos'}
                             </button>
                             <button
                                 onClick={() => {
@@ -1818,11 +1845,11 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
                 onClose={() => setBulkConfirmOpen(false)}
                 onConfirm={() => { setBulkConfirmOpen(false); handleBulkDelete(); }}
                 type="danger"
-                title={`¿Eliminar ${selectedItems.length} ${selectedItems.length === 1 ? 'elemento' : 'elementos'}?`}
+                title={`¿Mover ${selectedItems.length} ${selectedItems.length === 1 ? 'elemento' : 'elementos'} a la papelera?`}
                 message={selectedItems.some(i => i.type === 'folder')
-                    ? 'Las carpetas se eliminarán con todo su contenido. Esta acción no se puede deshacer.'
-                    : 'Esta acción no se puede deshacer.'}
-                confirmText="Eliminar"
+                    ? 'Las carpetas se moverán con todo su contenido. Podrás restaurarlas desde la Papelera durante 30 días.'
+                    : 'Podrás restaurarlos desde la Papelera durante 30 días.'}
+                confirmText="Mover a la papelera"
             />
 
             {/* Bulk Actions Floating Bar */}

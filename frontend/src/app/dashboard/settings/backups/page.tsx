@@ -35,6 +35,12 @@ export default function BackupControlCenterPage() {
     const [activeConfigId, setActiveConfigId] = useState<string | null>(null);
     const [restoringId, setRestoringId] = useState<string | null>(null);
     const [restoreLoading, setRestoreLoading] = useState(false);
+    const [testing, setTesting] = useState(false);
+    const [testResult, setTestResult] = useState<{ ok: boolean; log: string } | null>(null);
+    const [engine, setEngine] = useState<any | null>(null);
+    useEffect(() => {
+        axios.get(`${API_BASE}/api/backups/status`, { withCredentials: true }).then(r => setEngine(r.data)).catch(() => {});
+    }, []);
     const [restoreConfirmText, setRestoreConfirmText] = useState("");
     const [restorePreview, setRestorePreview] = useState<{ message?: string; affected?: string; warnings?: string[] } | null>(null);
     const [restoreCompare, setRestoreCompare] = useState<any | null>(null);
@@ -198,19 +204,41 @@ export default function BackupControlCenterPage() {
                         <ArrowLeft className="w-4 h-4" />
                     </Link>
                     <div>
-                        <h1 className="text-2xl font-bold text-foreground">Backup Control Center</h1>
-                        <p className="text-sm text-muted-foreground">Panel operativo estilo Git: config, historial, restore y trazabilidad.</p>
+                        <h1 className="text-2xl font-semibold tracking-tight text-foreground">Copias de seguridad</h1>
+                        <p className="text-sm text-muted-foreground">Base de datos y archivos cifrados (AES-256-GCM), verificados tras cada copia y con prueba de restauración semanal.</p>
                     </div>
                 </div>
                 <div className="flex items-center gap-2">
                     <Button variant="outline" className="rounded-xl" onClick={fetchBackupConfigs}>
-                        <RefreshCcw className="w-4 h-4 mr-2" /> Refresh
+                        <RefreshCcw className="w-4 h-4 mr-2" /> Actualizar
+                    </Button>
+                    <Button variant="outline" className="rounded-xl" disabled={!activeConfig || testing} isLoading={testing}
+                        onClick={async () => {
+                            if (!activeConfig) return;
+                            setTesting(true); setTestResult(null);
+                            try { const r = await axios.post(`${API_BASE}/api/backups/${activeConfig.id}/test`, {}, { withCredentials: true }); setTestResult({ ok: true, log: r.data.log }); }
+                            catch (e: any) { setTestResult({ ok: false, log: e.response?.data?.log || e.response?.data?.message || "La prueba ha fallado" }); }
+                            finally { setTesting(false); fetchBackupConfigs(); }
+                        }}>
+                        Probar restauración
                     </Button>
                     <Button className="rounded-xl" onClick={triggerBackup} isLoading={backupTriggerLoading} disabled={!activeConfig}>
-                        <HardDriveDownload className="w-4 h-4 mr-2" /> Trigger Backup
+                        <HardDriveDownload className="w-4 h-4 mr-2" /> Hacer copia ahora
                     </Button>
                 </div>
             </div>
+
+            {testResult && (
+                <div className={`rounded-xl border px-4 py-3 text-sm whitespace-pre-line ${testResult.ok ? "border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-400" : "border-red-500/30 bg-red-500/5 text-red-700 dark:text-red-400"}`}>
+                    {testResult.ok ? "Prueba de restauración correcta. " : "Prueba de restauración fallida. "}{testResult.log}
+                </div>
+            )}
+            {engine && (
+                <p className="text-xs text-muted-foreground">
+                    Cifrado {engine.encryption} · clave {engine.keyFingerprint}{engine.dedicatedKey ? "" : " (derivada; define BACKUP_ENCRYPTION_KEY)"} · copias locales en {engine.localRoot} del servidor · prueba de restauración: {engine.restoreTestSchedule}.
+                    {" "}Guarda la clave de cifrado fuera del servidor: sin ella las copias no se pueden restaurar.
+                </p>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="rounded-2xl border border-border bg-background p-4">
@@ -232,7 +260,7 @@ export default function BackupControlCenterPage() {
                     <div className="flex items-center justify-between">
                         <h2 className="text-lg font-bold flex items-center gap-2"><Database className="w-4 h-4 text-primary" /> Configuracion activa</h2>
                         <div className="flex gap-2">
-                            {(["local", "s3", "ssh"] as BackupType[]).map((type) => (
+                            {(["local", "s3"] as BackupType[]).map((type) => (
                                 <button
                                     key={type}
                                     onClick={() => setBackupType(type)}
@@ -241,7 +269,7 @@ export default function BackupControlCenterPage() {
                                         backupType === type ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground hover:border-primary/40"
                                     )}
                                 >
-                                    {type === "s3" ? "S3 / MinIO" : type}
+                                    {type === "s3" ? "S3 externo (fuera del servidor)" : "Disco local del servidor"}
                                 </button>
                             ))}
                         </div>
@@ -253,14 +281,14 @@ export default function BackupControlCenterPage() {
                             <Input value={backupForm.name} onChange={(e) => setBackupForm((f) => ({ ...f, name: e.target.value }))} className="rounded-xl" />
                         </div>
                         <div className="space-y-2">
-                            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Retention (days)</label>
+                            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Copias que conservar</label>
                             <Input type="number" value={backupForm.retention} min={1} onChange={(e) => setBackupForm((f) => ({ ...f, retention: Number(e.target.value) }))} className="rounded-xl" />
                         </div>
                     </div>
 
                     {backupType === "local" && (
                         <div className="space-y-2">
-                            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Local path</label>
+                            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Subcarpeta en el disco de backups</label>
                             <Input value={backupForm.localPath} onChange={(e) => setBackupForm((f) => ({ ...f, localPath: e.target.value }))} className="rounded-xl" />
                         </div>
                     )}
@@ -320,7 +348,8 @@ export default function BackupControlCenterPage() {
                                     <span className="text-[11px] text-muted-foreground">{new Date(b.startedAt).toLocaleString()}</span>
                                 </div>
                                 <p className="text-sm font-semibold mt-2 truncate">{b.filename || "backup-no-name"}</p>
-                                <p className="text-xs text-muted-foreground line-clamp-2 mt-1">{b.log || "Sin log detallado"}</p>
+                                <p className="text-xs text-muted-foreground line-clamp-2 mt-1">{b.error || b.log || "Sin log detallado"}</p>
+                                {b.verifiedAt && <p className="text-[11px] text-emerald-600 mt-1">Verificada{b.restoreTestedAt ? (b.restoreTestOk ? " · restauración probada" : " · prueba de restauración fallida") : ""}</p>}
                             </button>
                         ))}
                     </div>

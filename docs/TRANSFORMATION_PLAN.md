@@ -1,6 +1,6 @@
 # SHAKES — Audit and transformation plan
 
-Status: **Phase 1 done · Phase 2 in progress** — last updated 2026-11-29.
+Status: **Phases 1–2 done · Phase 3 and 6 partly done** — last updated 2026-11-29.
 
 This document is the source of truth for the transformation. A module is only
 marked *done* when its UI, API, persistence, permissions, error handling, tests
@@ -47,8 +47,8 @@ manual backups (local / S3 / SSH strategies).
 
 | # | Finding | Severity | Plan |
 | --- | --- | --- | --- |
-| 1 | **No backup scheduler** — backups only run manually; no restore test; nothing off-server | High | Phase 6 |
-| 2 | **No real dark mode** — no `.dark` tokens; scattered `dark:` classes follow the OS → mixed themes | Medium | Phase 2 (done in this iteration) |
+| 1 | ~~No backup scheduler~~ — **fixed**: scheduled, encrypted, verified backups with weekly restore drill (§4.3). Off-server copy still needs an S3 destination configured by the owner | High | Phase 6 |
+| 2 | ~~No real dark mode~~ — **fixed** in Phase 2 | Medium | Done |
 | 3 | Session cookie scoped to `.shakes.es` (also sent to hs/smr) | Medium | Phase 10: host-only `token` cookie, domain-wide `csrf-token` only |
 | 4 | 6 high npm advisories needing major bumps (adm-zip/extract-zip in plugin install, zod, minio transitive) | Medium | Phase 10 with tests |
 | 5 | Frontend & MinIO have no health checks | Low | Phase 6 |
@@ -94,11 +94,11 @@ existing routes migrate there as they are touched.
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1 | Audit, plan, risks | **Done** |
-| 2 | Design system (tokens, light/dark/system), logo & icons, split login, navigation by category, Ctrl+K palette | **In progress** |
-| 3 | Drive: favourites, trash/restore, copy, tags, versions, access log, compact view | Pending |
+| 2 | Design system (tokens, light/dark/system), logo & icons, split login, navigation by category, Ctrl+K palette, dashboard | **Done** (passkeys and e-mail recovery pending: need WebAuthn backend / SMTP) |
+| 3 | Drive: favourites, trash/restore, copy, tags, versions, access log, compact view | **Partly done**: trash (30-day retention, batch restore, purge), favourites, recent. Pending: versions, copy/duplicate, tags, link access log, compact view |
 | 4 | Documents: slash commands, block drag handles, TOC, autosave states, templates, export/import, databases | Pending |
-| 5 | Deploy: projects, Git/ZIP, isolated builds, environments, domains/HTTPS, rollback, logs | **Blocked on decision 1.5** |
-| 6 | Infrastructure & backups: server metrics, scoped Docker manager, scheduled/encrypted/off-site backups + restore tests | Pending (partly blocked on 1.5) |
+| 5 | Deploy: projects, Git/ZIP, isolated builds, environments, domains/HTTPS, rollback, logs | Pending — decision taken: isolated deploy worker on core-01 (only container with Docker access, label-scoped, resource-limited) |
+| 6 | Infrastructure & backups: server metrics, scoped Docker manager, scheduled/encrypted/off-site backups + restore tests | **Partly done**: real host/disk/service metrics, backup engine (local + S3), verification, restore drills. Pending: Docker manager, alerts, health checks for web/MinIO, SSH destination |
 | 7 | Projects, tasks, productivity relations | Pending |
 | 8 | Photos (albums, EXIF, thumbnails, duplicates) & Media (libraries, streaming, resume) | Pending |
 | 9 | Automations (trigger → conditions → actions, history, retries) — built on the sandboxed flow engine | Pending |
@@ -126,3 +126,31 @@ Not yet in Phase 2: dashboard redesign (needs the infrastructure/deploy data sou
 
 UI works · API works · data persists · permissions enforced · errors handled · tests pass ·
 responsive verified · documentation updated. Anything simulated must be labelled as such.
+
+---
+
+## 4.2 Phase 3 (partial) — Drive
+
+* **Trash (soft delete):** `File`/`Folder.deletedAt`; the default Prisma client (`src/config/db.ts`) hides trashed rows from every
+  read, so no route can list, share, search or download them. Deleting a folder trashes its subtree as one batch;
+  restore brings the batch back (to the top level if the original parent no longer exists). Items are purged after
+  `TRASH_RETENTION_DAYS` (30) or on demand; trashed files still count towards the quota until purged.
+* **Favourites and Recent** collections; Drive tabs: My drive · Recent · Favourites · Trash.
+* API: `/api/drive/{collection,star,trash,trash/restore,trash/item}`.
+
+## 4.3 Phase 6 (partial) — Backups and metrics
+
+* **Engine** (`src/services/backup/engine.ts`): snapshot = encrypted `pg_dump` (custom format) + encrypted manifest;
+  objects mirrored incrementally and encrypted (AES-256-GCM, key `BACKUP_ENCRYPTION_KEY`, fingerprint shown in the UI).
+* **Verification after every backup:** download, decrypt, SHA-256 compare, `pg_restore --list`, object presence, manifest auth.
+* **Restore drill:** weekly (Sun 04:30) and on demand — restores into a temporary database and compares row counts with the manifest.
+* **Retention:** keep N snapshots; objects no longer referenced by any retained snapshot are removed.
+* **Destinations:** local (`/opt/cloudshakes/backups` on the host's main disk, outside the 40 GB data volume) and S3-compatible
+  (AWS, B2, Wasabi, R2, MinIO). SSH is not implemented and is rejected by the API.
+* **Known:** the container ships `pg_dump` 18 against Postgres 15; restores emit one ignorable `transaction_timeout` error.
+  The restore drill confirms data integrity regardless.
+* **Live config on core-01:** daily 03:00, keep 7, local destination. First snapshot verified and restore-tested on 2026-11-29.
+* **Important for the owner:** copy `BACKUP_ENCRYPTION_KEY` from `/opt/cloudshakes/app/.env` somewhere safe outside the
+  server, and add an S3 destination so a copy lives off-site.
+* **Dashboard metrics** (`/api/system/overview`): host load/memory/uptime, statfs of data and backup volumes, measured
+  health of API/Postgres/MinIO/web, storage by category and 30-day growth, last backup and restore-test state.

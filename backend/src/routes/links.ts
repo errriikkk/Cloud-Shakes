@@ -442,10 +442,13 @@ type PublicLink = {
 
 async function findPublicLink(idOrSlug: string) {
     if (!idOrSlug || idOrSlug.length > 100) return null;
-    return prisma.link.findFirst({
+    const link = await prisma.link.findFirst({
         where: { OR: [{ id: idOrSlug }, { customSlug: idOrSlug }] },
         include: { file: true, folder: true, document: true, creator: { select: { displayName: true, username: true } } },
     });
+    // Relations are not covered by the soft-delete filter: a link to something in the trash is dead.
+    if (!link || (link.file as any)?.deletedAt || (link.folder as any)?.deletedAt) return null;
+    return link;
 }
 
 const isExpired = (l: { expiresAt: Date | null }) => !!l.expiresAt && l.expiresAt < new Date();

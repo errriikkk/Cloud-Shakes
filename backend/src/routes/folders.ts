@@ -1,4 +1,5 @@
 import express from 'express';
+import { trashFolder } from './drive';
 import { canWriteFolder, sanitizeFilename } from '../utils/fileAccess';
 import prisma from '../config/db';
 import { protect, AuthRequest } from '../middleware/authMiddleware';
@@ -202,36 +203,8 @@ router.delete('/:id', protect, async (req: AuthRequest, res, next) => {
             return res.status(401).json({ message: 'Not authorized' });
         }
 
-        // Helper function to recursively find all files in a folder and its subfolders
-        const getAllFilesInFolder = async (folderId: string): Promise<any[]> => {
-            const files = await prisma.file.findMany({ where: { folderId } });
-            const subfolders = await prisma.folder.findMany({ where: { parentId: folderId } });
-
-            let allFiles = [...files];
-            for (const subfolder of subfolders) {
-                const subfolderFiles = await getAllFilesInFolder(subfolder.id);
-                allFiles = [...allFiles, ...subfolderFiles];
-            }
-            return allFiles;
-        };
-
-        // 1. Get ALL files that will be deleted due to cascade (or manual recursion)
-        const filesToDelete = await getAllFilesInFolder(id);
-
-        // 2. Remove all those files from MinIO
-        for (const file of filesToDelete) {
-            try {
-                await minioClient.removeObject(BUCKET_NAME, file.storedName);
-                console.log(`[CLEANUP] Removed ${file.storedName} from MinIO`);
-            } catch (err) {
-                console.error(`[CLEANUP] Failed to remove ${file.storedName} from MinIO:`, err);
-            }
-        }
-
-        // 3. Delete the folder (Prisma will handle cascading deletes for database records)
-        await prisma.folder.delete({
-            where: { id },
-        });
+        // Soft delete: the folder and its whole subtree go to the trash as one batch
+        await trashFolder(id);
 
         // Log activity
         await createActivity(
@@ -243,7 +216,7 @@ router.delete('/:id', protect, async (req: AuthRequest, res, next) => {
             folder.name
         );
 
-        res.json({ message: 'Folder and its contents removed' });
+        res.json({ message: 'Folder moved to trash', trashed: true });
     } catch (err) {
         next(err);
     }
@@ -327,30 +300,11 @@ router.post('/bulk-delete', protect, async (req: AuthRequest, res, next) => {
             }
         });
 
-        const getAllFilesInFolder = async (folderId: string): Promise<any[]> => {
-            const files = await prisma.file.findMany({ where: { folderId } });
-            const subfolders = await prisma.folder.findMany({ where: { parentId: folderId } });
-            let allFiles = [...files];
-            for (const subfolder of subfolders) {
-                const subfolderFiles = await getAllFilesInFolder(subfolder.id);
-                allFiles = [...allFiles, ...subfolderFiles];
-            }
-            return allFiles;
-        };
-
         for (const folder of folders) {
-            const filesToDelete = await getAllFilesInFolder(folder.id);
-            for (const file of filesToDelete) {
-                try {
-                    await minioClient.removeObject(BUCKET_NAME, file.storedName);
-                } catch (err) {
-                    console.error(`Failed cleanup for ${file.storedName}:`, err);
-                }
-            }
-            await prisma.folder.delete({ where: { id: folder.id } });
+            await trashFolder(folder.id);
         }
 
-        res.json({ message: `${folders.length} folders removed` });
+        res.json({ message: `${folders.length} folders moved to trash`, trashed: folders.length });
     } catch (err) {
         next(err);
     }

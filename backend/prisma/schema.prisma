@@ -63,6 +63,10 @@ model Folder {
   files     File[]
   documents Document[]
   createdAt DateTime   @default(now())
+  deletedAt  DateTime?
+  trashBatch String?
+  trashRoot  Boolean    @default(false)
+  starred    Boolean    @default(false)
   updatedAt DateTime   @updatedAt
 }
 
@@ -80,6 +84,14 @@ model File {
   lastModifiedById String?
   lastModifiedBy   User?       @relation("FileLastModifiedBy", fields: [lastModifiedById], references: [id])
   createdAt        DateTime    @default(now())
+  // Drive: trash (soft delete) and favourites
+  deletedAt        DateTime?
+  trashBatch       String?
+  trashRoot        Boolean     @default(false)
+  starred          Boolean     @default(false)
+
+  @@index([ownerId, deletedAt])
+  @@index([trashBatch])
   links            Link[]
   shares           FileShare[]
   scan             FileScan?
@@ -762,6 +774,11 @@ model Backup {
   startedAt   DateTime     @default(now())
   completedAt DateTime?
   expiresAt   DateTime?
+  // Integrity: re-read + decrypt + checksum after upload; weekly test restore
+  verifiedAt  DateTime?
+  verifyLog   String?
+  restoreTestedAt DateTime?
+  restoreTestOk   Boolean?
   initiatorId String? // If triggered manually
   initiator   User?        @relation("BackupInitiator", fields: [initiatorId], references: [id], onDelete: SetNull)
 }

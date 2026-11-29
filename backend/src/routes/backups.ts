@@ -1,11 +1,11 @@
 import express from 'express';
 import { protect, requirePermission, AuthRequest } from '../middleware/authMiddleware';
 import prisma from '../config/db';
-import { BackupManager } from '../services/backup/BackupManager';
+import { runBackup, restoreSnapshot, restoreTest, cronMatches, isRunning } from '../services/backup/engine';
+import { keyFingerprint, LOCAL_BACKUP_ROOT } from '../services/backup/destinations';
 import { encryptCredential } from '../utils/encryption';
 
 const router = express.Router();
-const manager = new BackupManager();
 
 const parseBackupTimestamp = (filename?: string | null): Date | null => {
     if (!filename) return null;
@@ -15,6 +15,19 @@ const parseBackupTimestamp = (filename?: string | null): Date | null => {
     const date = new Date(normalized);
     return Number.isNaN(date.getTime()) ? null : date;
 };
+
+// GET /api/backups/status — engine facts the UI shows (no secrets)
+router.get('/status', protect, requirePermission('manage_backups'), async (_req: AuthRequest, res) => {
+    res.json({
+        engine: 'shakes-v1',
+        destinations: ['local', 's3'],
+        localRoot: LOCAL_BACKUP_ROOT,
+        encryption: 'AES-256-GCM',
+        keyFingerprint: keyFingerprint(),
+        dedicatedKey: /^[0-9a-f]{64}$/i.test(process.env.BACKUP_ENCRYPTION_KEY || ''),
+        restoreTestSchedule: 'Sundays 04:30',
+    });
+});
 
 // GET /api/backups
 router.get('/', protect, requirePermission('manage_backups'), async (req: AuthRequest, res) => {
@@ -31,6 +44,7 @@ router.get('/', protect, requirePermission('manage_backups'), async (req: AuthRe
         // Scrub encrypted credentials entirely from response
         const safeConfigs = configs.map(c => ({
             ...c,
+            running: isRunning(c.id),
             s3AccessKey: c.s3AccessKey ? '***' : null,
             s3SecretKey: c.s3SecretKey ? '***' : null,
             sshPassword: c.sshPassword ? '***' : null,
@@ -48,7 +62,14 @@ router.post('/', protect, requirePermission('manage_backups'), async (req: AuthR
     try {
         const { id, type, name, enabled, s3Endpoint, s3Bucket, s3AccessKey, s3SecretKey, s3Region, sshHost, sshUser, sshPath, sshPassword, sshKey, localPath, schedule, retention } = req.body;
         
-        const data: any = { type, name, enabled, schedule, retention };
+        if (!['local', 's3'].includes(type)) {
+            return res.status(400).json({ message: 'Destination not supported yet. Available: local, s3' });
+        }
+        if (schedule && !/^\S+\s+\S+\s+\S+\s+\S+\s+\S+$/.test(String(schedule))) {
+            return res.status(400).json({ message: 'Schedule must be a 5-field cron expression, e.g. "0 3 * * *"' });
+        }
+        cronMatches(String(schedule || '0 3 * * *'), new Date()); // throws on nonsense
+        const data: any = { type, name: String(name || 'Backup').slice(0, 80), enabled: !!enabled, schedule: schedule || '0 3 * * *', retention: Math.min(365, Math.max(1, parseInt(retention, 10) || 7)) };
 
         // Handle S3
         if (type === 's3') {
@@ -93,26 +114,8 @@ router.post('/trigger', protect, requirePermission('manage_backups'), async (req
         const config = await prisma.backupConfig.findUnique({ where: { id: configId } });
         if (!config) return res.status(404).json({ message: "Config not found" });
 
-        const backupRecord = await prisma.backup.create({
-            data: {
-                configId: config.id,
-                status: 'in_progress',
-                initiatorId: req.user.id
-            }
-        });
-
-        // Run async
-        manager.executeBackup(config).then(async (result) => {
-            await prisma.backup.update({
-                where: { id: backupRecord.id },
-                data: { status: 'success', log: result.log, size: result.size, filename: result.filename, completedAt: new Date() }
-            });
-        }).catch(async (err) => {
-            await prisma.backup.update({
-                where: { id: backupRecord.id },
-                data: { status: 'failed', log: err.message || 'Unknown error', completedAt: new Date() }
-            });
-        });
+        if (isRunning(config.id)) return res.status(409).json({ message: 'A backup for this destination is already running' });
+        runBackup(config, req.user.id).catch(err => console.error('[BACKUP] manual run failed:', err?.message));
 
         res.json({ message: "Backup started in background" });
     } catch(e: any) {
@@ -244,9 +247,21 @@ router.post('/:id/restore', protect, requirePermission('manage_backups'), async 
         }
 
         // Actual restore
-        const result = await manager.restoreBackup(backupRecord.config, backupRecord.filename as string);
+        const result = await restoreSnapshot(backupRecord.config, backupRecord.filename as string);
         res.json({ message: "Restore executed successfully", details: result });
     } catch(e: any) {
+        res.status(500).json({ message: e.message });
+    }
+});
+
+// POST /api/backups/:configId/test — restore the latest snapshot into a temporary database now
+router.post('/:configId/test', protect, requirePermission('manage_backups'), async (req: AuthRequest, res) => {
+    try {
+        const config = await prisma.backupConfig.findUnique({ where: { id: req.params.configId as string } });
+        if (!config) return res.status(404).json({ message: 'Config not found' });
+        const result = await restoreTest(config);
+        res.status(result.ok ? 200 : 500).json(result);
+    } catch (e: any) {
         res.status(500).json({ message: e.message });
     }
 });

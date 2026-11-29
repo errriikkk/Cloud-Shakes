@@ -33,6 +33,9 @@ if (!process.env.DATABASE_URL) {
 import authRoutes from './routes/auth';
 import fileRoutes from './routes/files';
 import uploadRoutes from './routes/uploads';
+import driveRoutes, { purgeExpiredTrash } from './routes/drive';
+import { startBackupScheduler } from './services/backup/engine';
+import systemRoutes from './routes/system';
 import shareRoutes from './routes/share';
 import folderRoutes from './routes/folders';
 import linkRoutes from './routes/links';
@@ -317,6 +320,7 @@ app.use('/health', publicLimiter);
 // CSRF Protection — applied to all mutating API requests (except auth endpoints which handle their own CSRF)
 app.use('/api/files', csrfProtection);
 app.use('/api/folders', csrfProtection);
+app.use('/api/drive', csrfProtection);
 app.use('/api/links', csrfProtectionLinks); // Custom CSRF for links (excludes public endpoints)
 app.use('/api/search', csrfProtection);
 app.use('/api/notes', csrfProtection);
@@ -328,6 +332,8 @@ app.use('/api/notifications', csrfProtection);
 
 // Routes
 app.use('/api/auth', authRoutes);
+app.use('/api/drive', driveRoutes);
+app.use('/api/system', systemRoutes);
 app.use('/api/files', uploadRoutes);
 app.use('/api/files', fileRoutes);
 app.use('/api/files', shareRoutes);
@@ -538,6 +544,10 @@ const start = async () => {
         
         // Start antivirus scan worker
         setInterval(processPendingScans, 30000);
+        startBackupScheduler();
+        // Trash retention: purge expired items hourly (and once shortly after start)
+        setTimeout(() => purgeExpiredTrash().catch(e => console.error('[TRASH] purge failed', e)), 60_000);
+        setInterval(() => purgeExpiredTrash().catch(e => console.error('[TRASH] purge failed', e)), 3600_000);
         processPendingScans().catch(err => console.error('[Antivirus] Initial scan error:', err));
     });
 
