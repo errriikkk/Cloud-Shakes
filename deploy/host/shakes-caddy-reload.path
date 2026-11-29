@@ -1,0 +1,8 @@
+[Unit]
+Description=Reload Caddy when SHAKES Deploy site files change
+
+[Path]
+PathChanged=/etc/caddy/shakes.d
+
+[Install]
+WantedBy=multi-user.target

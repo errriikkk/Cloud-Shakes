@@ -97,7 +97,7 @@ existing routes migrate there as they are touched.
 | 2 | Design system (tokens, light/dark/system), logo & icons, split login, navigation by category, Ctrl+K palette, dashboard | **Done** (passkeys and e-mail recovery pending: need WebAuthn backend / SMTP) |
 | 3 | Drive: favourites, trash/restore, copy, tags, versions, access log, compact view | **Partly done**: trash (30-day retention, batch restore, purge), favourites, recent. Pending: versions, copy/duplicate, tags, link access log, compact view |
 | 4 | Documents: slash commands, block drag handles, TOC, autosave states, templates, export/import, databases | Pending |
-| 5 | Deploy: projects, Git/ZIP, isolated builds, environments, domains/HTTPS, rollback, logs | Pending — decision taken: isolated deploy worker on core-01 (only container with Docker access, label-scoped, resource-limited) |
+| 5 | Deploy: projects, Git/ZIP, isolated builds, environments, domains/HTTPS, rollback, logs | **Done (v1)** — see §4.4. Pending: request/latency/error metrics per project, image scanning, build cache |
 | 6 | Infrastructure & backups: server metrics, scoped Docker manager, scheduled/encrypted/off-site backups + restore tests | **Partly done**: real host/disk/service metrics, backup engine (local + S3), verification, restore drills. Pending: Docker manager, alerts, health checks for web/MinIO, SSH destination |
 | 7 | Projects, tasks, productivity relations | Pending |
 | 8 | Photos (albums, EXIF, thumbnails, duplicates) & Media (libraries, streaming, resume) | Pending |
@@ -154,3 +154,37 @@ responsive verified · documentation updated. Anything simulated must be labelle
   server, and add an S3 destination so a copy lives off-site.
 * **Dashboard metrics** (`/api/system/overview`): host load/memory/uptime, statfs of data and backup volumes, measured
   health of API/Postgres/MinIO/web, storage by category and 30-day growth, last backup and restore-test state.
+
+## 4.4 Phase 5 — SHAKES Deploy (v1)
+
+**Architecture.** `deployer/` is a separate service and the **only** component with the Docker socket. It has no published
+port, is reachable only from the backend on the internal network and authenticates with `DEPLOYER_TOKEN`. It exposes a fixed
+set of operations (deploy, activate/rollback, stop, restart, delete, routes, logs, stats) and only touches containers labelled
+`shakes.managed=true`. The API stores state and hands jobs to it; the deployer reports progress via `/api/deploy/internal/events`.
+
+**Pipeline.** source (Git clone or ZIP, both inside sandbox containers) → install + build in a sandbox (`node:20-alpine`,
+uid 1000, all capabilities dropped, no-new-privileges, 1 CPU / 1.5 GB / 512 PIDs, 15 min timeout) → start the new version on a
+free `127.0.0.1` port → HTTP health check → write the Caddy site → retire the previous container. Any failure leaves the
+previous version serving. The last 5 builds per project are kept for instant rollback.
+
+**Runtimes.** `static` and `spa` (served by `caddy:2-alpine`, read-only) and `node` (`node:20-alpine`, read-only root fs,
+writable app dir, tmpfs `/tmp`). Verified end to end: static HTML (ZIP), Vite SPA (ZIP, real `npm install`/`build`),
+Node/Express (public Git). Astro, CRA and Next.js presets are labelled beta until exercised.
+
+**Isolation.** Builds and apps run on `shakes-build` (172.30.0.0/24) and `shakes-run` (172.30.1.0/24).
+`/usr/local/sbin/shakes-deploy-firewall.sh` (systemd `shakes-deploy-firewall.service`) drops any new connection from those
+subnets to the host (INPUT) and to private ranges / other containers (DOCKER-USER); only the deployer (172.30.1.2) may open
+connections into apps for health checks. Verified from inside a deployed container: host services (smr 4300, SSH), the SHAKES
+backend and other Docker networks are unreachable; the internet is reachable.
+
+**Domains & HTTPS.** Every project gets `<slug>.shakes.es` and `<slug>-preview.shakes.es` (wildcard DNS). Custom domains are
+routed only after their A record is verified to point at `SERVER_PUBLIC_IP`. Generated sites live in `/etc/caddy/shakes.d/`
+(imported by the main Caddyfile); `shakes-caddy-reload.path` validates and gracefully reloads Caddy on change, never touching
+other blocks. Certificates are issued automatically by Caddy.
+
+**Environments.** production and preview, each with its own encrypted variables, domains and active deployment.
+
+**Git.** Push webhooks verified with HMAC-SHA256 (`X-Hub-Signature-256`, GitHub/Gitea compatible); private repos via an
+encrypted token.
+
+**Permissions.** Admins or the `deploy_apis` permission.

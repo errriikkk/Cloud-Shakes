@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# End-to-end test of SHAKES Deploy on core-01 (real builds, real containers, real HTTPS).
+set -u
+API=https://api.shakes.es; R="--resolve api.shakes.es:443:127.0.0.1"
+PASS=0; FAILN=0
+ok()  { echo "  OK   $1"; PASS=$((PASS+1)); }
+bad() { echo "  FAIL $1"; FAILN=$((FAILN+1)); }
+check(){ if [ "$2" = "$3" ]; then ok "$1 ($2)"; else bad "$1: got '$2' expected '$3'"; fi; }
+has(){ if echo "$2" | grep -q "$3"; then ok "$1"; else bad "$1: '$3' not found in: $(echo "$2" | head -c 200)"; fi; }
+j()  { python3 -c "import sys,json;d=json.load(sys.stdin);print(eval('d'+sys.argv[1]))" "$1"; }
+TOKEN=$(docker exec -w /app cloud_backend node -e "
+const a=require('./dist/utils/auth');const {PrismaClient}=require('@prisma/client');const p=new PrismaClient();
+p.user.findFirst({where:{username:'admin'}}).then(u=>{console.log(a.generateAccessToken({id:u.id}));process.exit(0)})" 2>/dev/null | tail -1)
+C() { curl -s $R -H "Authorization: Bearer $TOKEN" -H "X-CSRF-Token: e2e" -b "csrf-token=e2e" -H "Origin: https://cloud.shakes.es" "$@"; }
+wait_dep() { for i in $(seq 1 200); do st=$(C $API/api/deploy/deployments/$1 | j "['status']" 2>/dev/null); case "$st" in ready|failed) echo "$st"; return;; esac; sleep 3; done; echo timeout; }
+# Fetch through the local Caddy with the real certificate (retries while the certificate is issued)
+site() { for i in $(seq 1 30); do out=$(curl -s --max-time 15 --resolve "$1:443:127.0.0.1" "https://$1${2:-/}"); [ -n "$out" ] && { echo "$out"; return; }; sleep 3; done; }
+mkproj() { C -X POST $API/api/deploy/projects -H 'Content-Type: application/json' -d "$1" | j "['id']"; }
+zipdeploy() { C -X POST "$API/api/deploy/projects/$1/deployments/zip?environment=production" -F "file=@$2;type=application/zip" | j "['id']"; }
+D=/tmp/deploy-e2e
+
+echo "== deployer"
+check "deployer reachable" "$(C $API/api/deploy/status | j "['deployer']")" "ok"
+
+echo "== 1. Static site from ZIP: publish, update, failed build keeps old version, rollback"
+P1=$(mkproj '{"name":"e2e static","slug":"e2e-static","runtime":"static","outputDir":"."}')
+HOST1=e2e-static.shakes.es
+DV1=$(zipdeploy $P1 $D/v1.zip); check "v1 deployed" "$(wait_dep $DV1)" "ready"
+has "v1 served over HTTPS" "$(site $HOST1)" "SHAKES deploy v1"
+DV2=$(zipdeploy $P1 $D/v2.zip); check "v2 deployed" "$(wait_dep $DV2)" "ready"
+has "v2 served" "$(site $HOST1)" "SHAKES deploy v2"
+C -o /dev/null -X PATCH $API/api/deploy/projects/$P1 -H 'Content-Type: application/json' -d '{"buildCommand":"npm run build"}'
+DB=$(zipdeploy $P1 $D/broken.zip); check "broken build fails" "$(wait_dep $DB)" "failed"
+has "failure is logged" "$(C $API/api/deploy/deployments/$DB | j "['buildLog']")" "exit code 3"
+has "v2 still serving after failure" "$(site $HOST1)" "SHAKES deploy v2"
+C -o /dev/null -X PATCH $API/api/deploy/projects/$P1 -H 'Content-Type: application/json' -d '{"buildCommand":""}'
+RB=$(C -X POST $API/api/deploy/deployments/$DV1/rollback | j "['id']"); check "rollback to v1" "$(wait_dep $RB)" "ready"
+has "v1 served again (no rebuild)" "$(site $HOST1)" "SHAKES deploy v1"
+check "only one container for the env" "$(docker ps --filter label=shakes.project=$P1 --filter label=shakes.env=production -q | wc -l)" "1"
+
+echo "== 2. Vite SPA from ZIP (npm install + build in sandbox)"
+P2=$(mkproj '{"name":"e2e vite","slug":"e2e-vite","runtime":"spa","installCommand":"npm install","buildCommand":"npm run build","outputDir":"dist"}')
+DVT=$(zipdeploy $P2 $D/vite.zip); check "vite build deployed" "$(wait_dep $DVT)" "ready"
+IDX=$(site e2e-vite.shakes.es)
+JS=$(echo "$IDX" | grep -o '/assets/[^"]*\.js' | head -1)
+has "built bundle contains app code" "$(site e2e-vite.shakes.es $JS)" "SHAKES vite build"
+has "SPA fallback for client routes" "$(site e2e-vite.shakes.es /some/client/route)" "<div id=\"app\">"
+
+echo "== 3. Node app from public Git (clone + install + start + health check)"
+P3=$(mkproj '{"name":"e2e node","slug":"e2e-node","repoUrl":"https://github.com/heroku/node-js-getting-started","branch":"main","runtime":"node","installCommand":"npm install --omit=dev","startCommand":"npm start","appPort":3000,"memoryMb":384}')
+DN=$(C -X POST $API/api/deploy/projects/$P3/deployments -H 'Content-Type: application/json' -d '{"environment":"production"}' | j "['id']")
+check "node app deployed" "$(wait_dep $DN)" "ready"
+has "commit recorded" "$(C $API/api/deploy/deployments/$DN | j "['commitSha']")" "[0-9a-f]\{40\}"
+has "node app served" "$(site e2e-node.shakes.es)" "Getting Started"
+has "runtime logs" "$(C "$API/api/deploy/deployments/$DN/runtime-logs?tail=50" | j "['logs']")" "."
+has "runtime stats" "$(C $API/api/deploy/projects/$P3/runtime | j "['containers'][0]['state']")" "running"
+
+echo "== 4. Isolation (probes from inside the deployed app container)"
+CID=$(docker ps --filter label=shakes.deployment=$DN -q | head -1)
+BACKEND_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' cloud_backend | awk '{print $1}')
+probe() { docker exec "$CID" node -e "const s=require('net').connect({host:'$1',port:$2,timeout:4000});s.on('connect',()=>{console.log('OPEN');process.exit(0)});s.on('error',()=>{console.log('BLOCKED');process.exit(0)});s.on('timeout',()=>{console.log('BLOCKED');process.exit(0)})"; }
+check "host smr panel (gateway:4300)" "$(probe 172.30.1.1 4300)" "BLOCKED"
+check "host LAN address (192.168.1.20:4300)" "$(probe 192.168.1.20 4300)" "BLOCKED"
+check "host SSH (172.30.1.1:2222)" "$(probe 172.30.1.1 2222)" "BLOCKED"
+check "SHAKES backend container" "$(probe $BACKEND_IP 5000)" "BLOCKED"
+check "other docker networks (172.17.0.1:80)" "$(probe 172.17.0.1 80)" "BLOCKED"
+check "internet reachable" "$(probe 1.1.1.1 443)" "OPEN"
+check "runs as non-root" "$(docker exec $CID id -u)" "1000"
+check "root filesystem read-only" "$(docker exec $CID sh -c 'touch /etc/x 2>/dev/null && echo writable || echo readonly')" "readonly"
+check "memory limit applied" "$(docker inspect -f '{{.HostConfig.Memory}}' $CID)" "$((384*1024*1024))"
+check "no docker socket inside" "$(docker exec $CID sh -c 'test -S /var/run/docker.sock && echo yes || echo no')" "no"
+
+echo "== 5. Signed push webhook"
+SECRET=$(C $API/api/deploy/projects/$P3 | j "['webhookSecret']")
+BODY='{"ref":"refs/heads/main","after":"0000000000000000000000000000000000000000","head_commit":{"message":"e2e webhook"}}'
+SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $2}')
+check "bad signature rejected" "$(curl -s $R -o /dev/null -w '%{http_code}' -X POST $API/api/deploy/hooks/github/$P3 -H 'X-GitHub-Event: push' -H 'Content-Type: application/json' -H 'X-Hub-Signature-256: sha256=deadbeef' -d "$BODY")" "401"
+WH=$(curl -s $R -X POST $API/api/deploy/hooks/github/$P3 -H 'X-GitHub-Event: push' -H 'Content-Type: application/json' -H "X-Hub-Signature-256: sha256=$SIG" -d "$BODY" | j "['deploymentId']")
+check "push triggers a deployment" "$(wait_dep $WH)" "ready"
+
+echo "== 6. Cleanup"
+for P in $P1 $P2 $P3; do C -o /dev/null -X DELETE $API/api/deploy/projects/$P; done
+sleep 3
+check "no project containers left" "$(docker ps -a --filter label=shakes.role=app -q | wc -l)" "0"
+check "no generated Caddy sites left" "$(ls /etc/caddy/shakes.d/*.caddy 2>/dev/null | wc -l)" "0"
+check "hs still OK" "$(curl -s -o /dev/null -w '%{http_code}' --resolve hs.shakes.es:443:127.0.0.1 https://hs.shakes.es/key)" "400"
+check "smr still OK" "$(curl -s -o /dev/null -w '%{http_code}' --resolve smr.shakes.es:443:127.0.0.1 https://smr.shakes.es/)" "200"
+echo "== RESULT: $PASS passed, $FAILN failed"

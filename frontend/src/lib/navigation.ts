@@ -3,7 +3,7 @@
 // docs/TRANSFORMATION_PLAN.md until they exist.
 import {
     LayoutDashboard, HardDrive, FileText, Image as ImageIcon, Link2, Calendar, StickyNote,
-    MessageSquare, Activity, BarChart3, Puzzle, Settings, DatabaseBackup, Users, type LucideIcon,
+    MessageSquare, Activity, BarChart3, Puzzle, Settings, DatabaseBackup, Users, Rocket, type LucideIcon,
 } from "lucide-react";
 
 export interface NavItem {
@@ -37,6 +37,12 @@ export const NAV_SECTIONS: NavSection[] = [
             { href: "/dashboard/calendar", label: "Calendario", icon: Calendar, perms: ["view_calendar"], keywords: "calendar eventos" },
             { href: "/dashboard/notes", label: "Notas", icon: StickyNote, perms: ["view_notes"], keywords: "notes" },
             { href: "/dashboard/chat", label: "Chat", icon: MessageSquare, perms: ["view_chat"], keywords: "mensajes messages llamadas" },
+        ],
+    },
+    {
+        id: "development", label: "Desarrollo",
+        items: [
+            { href: "/dashboard/deployments", label: "Deployments", icon: Rocket, perms: ["deploy_apis"], keywords: "deploy hosting web proyectos dominios" },
         ],
     },
     {

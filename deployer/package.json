@@ -1,0 +1,9 @@
+{
+  "name": "shakes-deployer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Isolated deployment worker for SHAKES Deploy (only component with Docker access)",
+  "main": "src/server.js",
+  "scripts": { "start": "node src/server.js" },
+  "license": "MIT"
+}

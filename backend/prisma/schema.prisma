@@ -795,3 +795,80 @@ model PushSubscription {
 
   @@unique([userId, endpoint])
 }
+
+// ---------------------------------------------------------------------------
+// SHAKES Deploy
+// ---------------------------------------------------------------------------
+model Project {
+  id             String          @id @default(uuid())
+  name           String
+  slug           String          @unique
+  description    String          @default("")
+  repoUrl        String?
+  branch         String          @default("main")
+  gitToken       String? // encrypted (encryptCredential)
+  runtime        String          @default("static") // static | spa | node
+  rootDir        String          @default("")
+  installCommand String          @default("")
+  buildCommand   String          @default("")
+  startCommand   String          @default("")
+  outputDir      String          @default(".")
+  appPort        Int             @default(3000)
+  cpu            Float           @default(0.5)
+  memoryMb       Int             @default(512)
+  webhookSecret  String
+  autoDeploy     Boolean         @default(true)
+  createdById    String
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  envVars        ProjectEnvVar[]
+  domains        ProjectDomain[]
+  deployments    Deployment[]
+}
+
+model ProjectEnvVar {
+  id          String  @id @default(uuid())
+  projectId   String
+  project     Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  environment String // production | preview
+  key         String
+  value       String // encrypted
+  @@unique([projectId, environment, key])
+}
+
+model ProjectDomain {
+  id          String    @id @default(uuid())
+  projectId   String
+  project     Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  environment String    @default("production")
+  hostname    String    @unique
+  isDefault   Boolean   @default(false)
+  verified    Boolean   @default(false)
+  verifiedAt  DateTime?
+  lastCheck   String?
+  createdAt   DateTime  @default(now())
+}
+
+model Deployment {
+  id               String    @id @default(uuid())
+  projectId        String
+  project          Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  environment      String    @default("production")
+  status           String    @default("queued") // queued | building | deploying | ready | failed | superseded
+  source           String    @default("git") // git | zip | rollback
+  branch           String?
+  commitSha        String?
+  commitMessage    String?
+  fromDeploymentId String?
+  buildLog         String    @default("") @db.Text
+  error            String?
+  active           Boolean   @default(false)
+  hostPort         Int?
+  containerId      String?
+  durationMs       Int?
+  createdById      String?
+  trigger          String    @default("manual") // manual | webhook | rollback
+  createdAt        DateTime  @default(now())
+  finishedAt       DateTime?
+  @@index([projectId, environment, createdAt])
+}

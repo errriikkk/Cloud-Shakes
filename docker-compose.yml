@@ -84,6 +84,11 @@ services:
       MINIO_EXTERNAL_USE_SSL: ${MINIO_EXTERNAL_USE_SSL}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS}
       COOKIE_DOMAIN: ${COOKIE_DOMAIN}
+      # SHAKES Deploy
+      DEPLOYER_URL: http://deployer:7070
+      DEPLOYER_TOKEN: ${DEPLOYER_TOKEN:-}
+      DEPLOY_BASE_DOMAIN: ${DEPLOY_BASE_DOMAIN:-}
+      SERVER_PUBLIC_IP: ${SERVER_PUBLIC_IP:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -95,6 +100,28 @@ services:
       timeout: 5s
       retries: 12
       start_period: 45s
+    networks:
+      - cloud-network
+
+  # Deployment worker — the ONLY service with Docker access. No published ports;
+  # reachable only from the backend on the internal network (token-authenticated).
+  # Untrusted code runs in separate, unprivileged, resource-limited containers.
+  deployer:
+    build:
+      context: ./deployer
+    container_name: cloud_deployer
+    restart: unless-stopped
+    environment:
+      DEPLOYER_TOKEN: ${DEPLOYER_TOKEN:-}
+      DEPLOY_WORK_DIR: ${DEPLOY_WORK_DIR:-/opt/cloudshakes/deploy/work}
+      CADDY_SITES_DIR: /caddy-sites
+      BACKEND_CALLBACK_URL: http://backend:5000/api/deploy/internal/events
+      BACKEND_SOURCE_URL: http://backend:5000/api/deploy/internal/source
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Same path inside and outside so build directories can be bind-mounted into sandboxes
+      - ${DEPLOY_WORK_DIR:-/opt/cloudshakes/deploy/work}:${DEPLOY_WORK_DIR:-/opt/cloudshakes/deploy/work}
+      - ${CADDY_SITES_DIR:-/etc/caddy/shakes.d}:/caddy-sites
     networks:
       - cloud-network
 

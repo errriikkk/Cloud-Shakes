@@ -36,6 +36,7 @@ import uploadRoutes from './routes/uploads';
 import driveRoutes, { purgeExpiredTrash } from './routes/drive';
 import { startBackupScheduler } from './services/backup/engine';
 import systemRoutes from './routes/system';
+import deployRoutes, { publicDeployRouter } from './routes/deploy';
 import shareRoutes from './routes/share';
 import folderRoutes from './routes/folders';
 import linkRoutes from './routes/links';
@@ -209,7 +210,9 @@ seedAdmin().catch(err => console.error('Failed to seed admin:', err));
 app.set('trust proxy', 1);
 
 app.use(cookieParser());
-app.use(express.json({ limit: '500mb' }));
+// Webhooks need the raw body to verify their HMAC signature, so JSON parsing skips them.
+const jsonParser = express.json({ limit: '500mb' });
+app.use((req, res, next) => (req.path.startsWith('/api/deploy/hooks/') ? next() : jsonParser(req, res, next)));
 app.use(express.urlencoded({ limit: '500mb', extended: true }));
 
 // Request timeout to prevent slowloris attacks - increased for large file uploads
@@ -299,7 +302,7 @@ const limiter = rateLimit({
     message: { message: "Too many requests, please try again later." },
     // Chunked upload parts are authenticated and bounded by the upload session; a single
     // large file can need thousands of them, so they must not exhaust the global budget.
-    skip: (req) => req.method === 'PUT' && /^\/api\/files\/uploads\/[^/]+\/parts\/\d+$/.test(req.path),
+    skip: (req) => (req.method === 'PUT' && /^\/api\/files\/uploads\/[^/]+\/parts\/\d+$/.test(req.path)) || req.path.startsWith('/api/deploy/internal/'),
 });
 app.use(limiter);
 
@@ -321,6 +324,8 @@ app.use('/health', publicLimiter);
 app.use('/api/files', csrfProtection);
 app.use('/api/folders', csrfProtection);
 app.use('/api/drive', csrfProtection);
+app.use('/api/deploy', publicDeployRouter);
+app.use('/api/deploy', csrfProtection);
 app.use('/api/links', csrfProtectionLinks); // Custom CSRF for links (excludes public endpoints)
 app.use('/api/search', csrfProtection);
 app.use('/api/notes', csrfProtection);
@@ -334,6 +339,7 @@ app.use('/api/notifications', csrfProtection);
 app.use('/api/auth', authRoutes);
 app.use('/api/drive', driveRoutes);
 app.use('/api/system', systemRoutes);
+app.use('/api/deploy', deployRoutes);
 app.use('/api/files', uploadRoutes);
 app.use('/api/files', fileRoutes);
 app.use('/api/files', shareRoutes);

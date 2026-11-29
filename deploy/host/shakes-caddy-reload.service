@@ -1,0 +1,7 @@
+[Unit]
+Description=Validate and gracefully reload Caddy for SHAKES Deploy
+
+[Service]
+Type=oneshot
+# Never reload an invalid config: Caddy keeps serving the previous one.
+ExecStart=/bin/sh -c 'sleep 1; runuser -u caddy -- caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 && systemctl reload caddy || echo "caddy config invalid; not reloaded"'
