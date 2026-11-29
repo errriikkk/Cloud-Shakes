@@ -32,12 +32,30 @@ const canDeploy = (u: any) => !!u?.isAdmin || (u?.permissions || []).includes('d
 const requireDeploy = (req: AuthRequest, res: express.Response, next: express.NextFunction) =>
     canDeploy(req.user) ? next() : res.status(403).json({ message: 'You need the deploy permission' });
 
-function deployer(method: string, path: string, body?: any): Promise<any> {
+/** Streams a deployer response (database dumps) straight to the client. */
+function deployerStream(path: string, res: express.Response, filename: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+        if (!DEPLOYER_TOKEN) return reject(new Error('Deployer is not configured'));
+        const req = http.request(`${DEPLOYER_URL}${path}`, { method: 'GET', headers: { Authorization: `Bearer ${DEPLOYER_TOKEN}` } }, up => {
+            if ((up.statusCode || 500) >= 400) { up.resume(); return reject(Object.assign(new Error('Service not available'), { status: up.statusCode })); }
+            res.setHeader('Content-Type', 'application/octet-stream');
+            res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+            res.setHeader('Cache-Control', 'no-store');
+            up.pipe(res);
+            up.on('end', () => resolve());
+            up.on('error', reject);
+        });
+        req.on('error', e => reject(new Error(`Deployer unreachable: ${e.message}`)));
+        req.end();
+    });
+}
+
+function deployer(method: string, path: string, body?: any, timeoutMs = 15000): Promise<any> {
     return new Promise((resolve, reject) => {
         if (!DEPLOYER_TOKEN) return reject(new Error('Deployer is not configured'));
         const data = body ? Buffer.from(JSON.stringify(body)) : undefined;
         const req = http.request(`${DEPLOYER_URL}${path}`, {
-            method, timeout: 15000,
+            method, timeout: timeoutMs,
             headers: { Authorization: `Bearer ${DEPLOYER_TOKEN}`, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}) },
         }, res => {
             const chunks: Buffer[] = [];
@@ -66,7 +84,11 @@ const projectSchema = z.object({
     repoUrl: z.string().url().refine(u => u.startsWith('https://'), 'Only https Git URLs').nullable().optional(),
     branch: z.string().regex(/^[\w][\w./-]{0,100}$/).optional(),
     gitToken: z.string().max(500).nullable().optional(),
-    runtime: z.enum(['static', 'spa', 'node']).optional(),
+    runtime: z.enum(['static', 'spa', 'node', 'python']).optional(),
+    runtimeVersion: z.enum(['', '18', '20', '22', '3.11', '3.12', '3.13']).optional(),
+    healthCheckPath: z.string().regex(/^\/[\w./?=&%~-]{0,200}$/, 'Health check path must start with /').optional(),
+    releaseCommand: z.string().max(1000).optional(),
+    persistentStorage: z.boolean().optional(),
     rootDir: z.string().regex(/^(?!.*\.\.)[\w./-]*$/).max(200).optional(),
     installCommand: z.string().max(500).optional(),
     buildCommand: z.string().max(500).optional(),
@@ -77,6 +99,8 @@ const projectSchema = z.object({
     memoryMb: z.number().int().min(64).max(2048).optional(),
     autoDeploy: z.boolean().optional(),
 });
+const SERVICE_KINDS = ['postgres', 'redis'] as const;
+const createSchema = projectSchema.extend({ services: z.array(z.enum(SERVICE_KINDS)).max(2).optional() });
 
 const publicProject = (p: any) => ({ ...p, gitToken: p.gitToken ? '***' : null, webhookSecret: undefined });
 
@@ -93,7 +117,15 @@ async function envFor(projectId: string, environment: Env) {
 const jobProject = (p: any) => ({
     id: p.id, slug: p.slug, runtime: p.runtime, rootDir: p.rootDir, installCommand: p.installCommand, buildCommand: p.buildCommand,
     startCommand: p.startCommand, outputDir: p.outputDir, appPort: p.appPort, cpu: p.cpu, memoryMb: p.memoryMb,
+    runtimeVersion: p.runtimeVersion || '', healthCheckPath: p.healthCheckPath || '/', releaseCommand: p.releaseCommand || '',
+    persistentStorage: !!p.persistentStorage,
 });
+
+async function servicesFor(projectId: string, environment: Env) {
+    const rows = await prisma.projectService.findMany({ where: { projectId, environment } });
+    return rows.map(r => ({ kind: r.kind, password: decryptCredential(r.password) }));
+}
+const newServicePassword = () => crypto.randomBytes(24).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 32).padEnd(24, 'x');
 
 async function verifyDns(hostname: string): Promise<{ ok: boolean; detail: string }> {
     try {
@@ -121,6 +153,7 @@ async function startDeployment(project: any, environment: Env, opts: { source: '
         await deployer('POST', '/jobs/deploy', {
             deploymentId: dep.id, environment, project: jobProject(project),
             env: await envFor(project.id, environment), hostnames: await hostnamesFor(project.id, environment),
+            services: await servicesFor(project.id, environment),
             source: opts.source === 'git'
                 ? { type: 'git', url: project.repoUrl, branch: project.branch, token: project.gitToken ? decryptCredential(project.gitToken) : undefined }
                 : { type: 'zip' },
@@ -139,6 +172,7 @@ router.get('/projects', protect, requireDeploy, async (_req: AuthRequest, res, n
             orderBy: { updatedAt: 'desc' },
             include: {
                 domains: { orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }] },
+                services: { select: { kind: true, environment: true } },
                 deployments: { orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, status: true, environment: true, createdAt: true, finishedAt: true, commitMessage: true, source: true } },
             },
         });
@@ -149,7 +183,7 @@ router.get('/projects', protect, requireDeploy, async (_req: AuthRequest, res, n
 
 router.post('/projects', protect, requireDeploy, async (req: AuthRequest, res, next) => {
     try {
-        const data = projectSchema.parse(req.body);
+        const { services, ...data } = createSchema.parse(req.body);
         let slug = data.slug || slugify(data.name);
         if (RESERVED.has(slug)) slug = `${slug}-app`;
         for (let i = 2; await prisma.project.findUnique({ where: { slug } }); i++) slug = `${slugify(data.name)}-${i}`;
@@ -166,6 +200,10 @@ router.post('/projects', protect, requireDeploy, async (req: AuthRequest, res, n
             const check = await verifyDns(host);
             await prisma.projectDomain.create({ data: { projectId: project.id, environment, hostname: host, isDefault: true, verified: check.ok, verifiedAt: check.ok ? new Date() : null, lastCheck: check.detail } });
         }
+        // Services requested at creation start with the first production deployment
+        for (const kind of new Set(services || [])) {
+            await prisma.projectService.create({ data: { projectId: project.id, environment: 'production', kind, password: encryptCredential(newServicePassword()) } });
+        }
         createActivity(req.user.id, 'deploy', 'create', project.id, 'project', project.name).catch(() => {});
         res.status(201).json(publicProject(project));
     } catch (err: any) {
@@ -181,6 +219,7 @@ router.get('/projects/:id', protect, requireDeploy, async (req: AuthRequest, res
             include: {
                 domains: { orderBy: [{ environment: 'asc' }, { isDefault: 'desc' }] },
                 envVars: { select: { id: true, environment: true, key: true } },
+                services: { select: { id: true, environment: true, kind: true, createdAt: true } },
                 deployments: { orderBy: { createdAt: 'desc' }, take: 50, select: { id: true, environment: true, status: true, source: true, trigger: true, branch: true, commitSha: true, commitMessage: true, error: true, active: true, durationMs: true, createdAt: true, finishedAt: true, fromDeploymentId: true } },
             },
         });
@@ -209,7 +248,7 @@ router.delete('/projects/:id', protect, requireDeploy, async (req: AuthRequest, 
     try {
         const p = await prisma.project.findUnique({ where: { id: String(req.params.id) } });
         if (!p) return res.status(404).json({ message: 'Project not found' });
-        await deployer('DELETE', `/projects/${p.id}`);
+        await deployer('DELETE', `/projects/${p.id}`, undefined, 120000);
         await prisma.project.delete({ where: { id: p.id } });
         createActivity(req.user.id, 'deploy', 'delete', p.id, 'project', p.name).catch(() => {});
         res.json({ deleted: true });
@@ -290,6 +329,116 @@ router.delete('/domains/:id', protect, requireDeploy, async (req: AuthRequest, r
         if (d.isDefault) return res.status(400).json({ message: 'The default subdomain cannot be removed' });
         await prisma.projectDomain.delete({ where: { id: d.id } });
         await syncRoutes(d.projectId, d.environment as Env).catch(() => {});
+        res.json({ deleted: true });
+    } catch (err) { next(err); }
+});
+
+// ===================================================================== managed services
+const SERVICE_VARS: Record<string, string[]> = {
+    postgres: ['DATABASE_URL', 'PGHOST', 'PGPORT', 'PGUSER', 'PGPASSWORD', 'PGDATABASE'],
+    redis: ['REDIS_URL'],
+};
+
+router.get('/projects/:id/services', protect, requireDeploy, async (req: AuthRequest, res, next) => {
+    try {
+        const projectId = String(req.params.id);
+        const rows = await prisma.projectService.findMany({ where: { projectId }, orderBy: { createdAt: 'asc' } });
+        let live: any = { services: [], dataVolumes: {} };
+        try { live = await deployer('GET', `/projects/${projectId}/services`); } catch (e: any) { live.error = e.message; }
+        res.json({
+            services: rows.map(r => ({
+                id: r.id, environment: r.environment, kind: r.kind, createdAt: r.createdAt, variables: SERVICE_VARS[r.kind],
+                host: r.kind, port: r.kind === 'postgres' ? 5432 : 6379,
+                runtime: (live.services || []).find((x: any) => x.kind === r.kind && x.environment === r.environment) || null,
+            })),
+            dataVolumes: live.dataVolumes || {}, error: live.error,
+        });
+    } catch (err) { next(err); }
+});
+
+router.post('/projects/:id/services', protect, requireDeploy, async (req: AuthRequest, res, next) => {
+    try {
+        const { kind, environment } = z.object({ kind: z.enum(SERVICE_KINDS), environment: z.enum(ENVS).default('production') }).parse(req.body);
+        const p = await prisma.project.findUnique({ where: { id: String(req.params.id) } });
+        if (!p) return res.status(404).json({ message: 'Project not found' });
+        if (p.runtime === 'static' || p.runtime === 'spa') return res.status(400).json({ message: 'Static sites cannot use databases; use a Node.js or Python runtime' });
+        const row = await prisma.projectService.create({ data: { projectId: p.id, environment, kind, password: encryptCredential(newServicePassword()) } });
+        try {
+            await deployer('POST', `/projects/${p.id}/services`, { environment, project: { id: p.id, slug: p.slug }, services: await servicesFor(p.id, environment) }, 180000);
+        } catch (e: any) {
+            await prisma.projectService.delete({ where: { id: row.id } }).catch(() => {});
+            throw e;
+        }
+        createActivity(req.user.id, 'deploy', 'service-create', p.id, 'project', `${p.name} · ${kind}`).catch(() => {});
+        res.status(201).json({ id: row.id, kind, environment, note: 'Redeploy the app to receive the connection variables' });
+    } catch (err: any) {
+        if (err instanceof z.ZodError) return res.status(400).json({ message: 'Invalid service' });
+        if (err?.code === 'P2002') return res.status(409).json({ message: 'That service already exists in this environment' });
+        next(err);
+    }
+});
+
+async function serviceRow(req: AuthRequest) {
+    return prisma.projectService.findFirst({ where: { id: String(req.params.sid), projectId: String(req.params.id) }, include: { project: { select: { id: true, slug: true, name: true } } } });
+}
+
+/** Connection string for the project's own code/tools (only reachable inside the project network). */
+router.get('/projects/:id/services/:sid/credentials', protect, requireDeploy, async (req: AuthRequest, res, next) => {
+    try {
+        const s = await serviceRow(req);
+        if (!s) return res.status(404).json({ message: 'Service not found' });
+        const pw = decryptCredential(s.password);
+        createActivity(req.user.id, 'deploy', 'service-credentials', s.projectId, 'project', `${s.project.name} · ${s.kind}`).catch(() => {});
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(s.kind === 'postgres'
+            ? { url: `postgresql://app:${encodeURIComponent(pw)}@postgres:5432/app`, user: 'app', password: pw, database: 'app', host: 'postgres', port: 5432 }
+            : { url: `redis://:${encodeURIComponent(pw)}@redis:6379/0`, password: pw, host: 'redis', port: 6379 });
+    } catch (err) { next(err); }
+});
+
+router.post('/projects/:id/services/:sid/restart', protect, requireDeploy, async (req: AuthRequest, res, next) => {
+    try {
+        const s = await serviceRow(req);
+        if (!s) return res.status(404).json({ message: 'Service not found' });
+        await deployer('POST', `/projects/${s.projectId}/services/${s.environment}/${s.kind}/restart`, undefined, 60000);
+        res.json({ ok: true });
+    } catch (err) { next(err); }
+});
+
+router.get('/projects/:id/services/:sid/logs', protect, requireDeploy, async (req: AuthRequest, res, next) => {
+    try {
+        const s = await serviceRow(req);
+        if (!s) return res.status(404).json({ message: 'Service not found' });
+        res.json(await deployer('GET', `/projects/${s.projectId}/services/${s.environment}/${s.kind}/logs`));
+    } catch (err: any) {
+        if (err?.status === 404) return res.json({ logs: '', note: 'The service is not running' });
+        next(err);
+    }
+});
+
+router.get('/projects/:id/services/:sid/dump', protect, requireDeploy, async (req: AuthRequest, res, next) => {
+    try {
+        const s = await serviceRow(req);
+        if (!s || s.kind !== 'postgres') return res.status(404).json({ message: 'Service not found' });
+        createActivity(req.user.id, 'deploy', 'service-dump', s.projectId, 'project', `${s.project.name} · postgres`).catch(() => {});
+        const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16);
+        await deployerStream(`/projects/${s.projectId}/services/${s.environment}/postgres/dump`, res, `${s.project.slug}-${s.environment}-${stamp}.dump`);
+    } catch (err: any) {
+        if (res.headersSent) return res.end();
+        if (err?.status === 404) return res.status(404).json({ message: 'The database is not running' });
+        next(err);
+    }
+});
+
+/** Deletes the service AND its data volume (the UI asks for explicit confirmation). */
+router.delete('/projects/:id/services/:sid', protect, requireDeploy, async (req: AuthRequest, res, next) => {
+    try {
+        const s = await serviceRow(req);
+        if (!s) return res.status(404).json({ message: 'Service not found' });
+        if (req.body?.confirm !== s.project.slug) return res.status(400).json({ message: 'Type the project slug to confirm' });
+        await deployer('DELETE', `/projects/${s.projectId}/services/${s.environment}/${s.kind}`, undefined, 90000);
+        await prisma.projectService.delete({ where: { id: s.id } });
+        createActivity(req.user.id, 'deploy', 'service-delete', s.projectId, 'project', `${s.project.name} · ${s.kind}`).catch(() => {});
         res.json({ deleted: true });
     } catch (err) { next(err); }
 });
@@ -386,6 +535,7 @@ router.post('/deployments/:id/rollback', protect, requireDeploy, async (req: Aut
             await deployer('POST', '/jobs/activate', {
                 deploymentId: dep.id, fromDeploymentId: from.id, environment: env, project: jobProject(from.project),
                 env: await envFor(from.projectId, env), hostnames: await hostnamesFor(from.projectId, env),
+                services: await servicesFor(from.projectId, env),
             });
         } catch (e: any) {
             await prisma.deployment.update({ where: { id: dep.id }, data: { status: 'failed', error: e.message, finishedAt: new Date() } });

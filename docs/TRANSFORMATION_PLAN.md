@@ -189,6 +189,37 @@ encrypted token.
 
 **Permissions.** Admins or the `deploy_apis` permission.
 
+### Deploy v2 — backends
+
+**Runtimes and versions.** Node.js 18/20/22 and Python 3.11/3.12/3.13 (`python:<v>-slim`, virtualenv in `.venv`, built
+with the app dir mounted at `/app` exactly as at runtime). Presets: Node API, Node + Prisma, Next.js, FastAPI, Flask,
+Django, generic Python, plus the static ones.
+
+**Managed services.** PostgreSQL 16 and Redis 7 per project and environment. Each runs on a per-project Docker *internal*
+network (`shakes-p-<id>-<env>`, 172.31.N.0/24): no published ports, no internet, no route to other projects; only that
+project's app containers are attached (aliases `postgres`, `redis`). The host firewall also drops new connections from
+172.31.0.0/16 to the host. Containers run unprivileged (postgres uid 70 / redis), read-only root fs, all capabilities
+dropped, memory limits, data in named volumes. Generated passwords are stored encrypted, masked in build logs and injected
+as `DATABASE_URL`, `PG*` and `REDIS_URL`. PostgreSQL backups: streamed `pg_dump -Fc` download. Deleting a service (or the
+project) requires typing the project slug and removes its data volume.
+
+**Release command.** Runs after the build and before the new version receives traffic, with the runtime image, the
+service network and the app's variables (migrations: `prisma migrate deploy`, `manage.py migrate`…). If it fails the
+previous version keeps serving. Not re-run on rollback.
+
+**Persistent storage.** Optional `/data` volume per environment (owned by uid 1000, `DATA_DIR`), kept across deployments.
+
+**Health checks.** Configurable path (must answer < 500 within 90 s).
+
+**UI.** Project page with Overview (30-day deploy count, success rate, average duration, live CPU/memory/network
+sparklines per environment), Deployments (filter, step timeline + coloured build log), Services (status, memory, disk,
+connection details, logs, restart, backup, delete), Logs (live tail, filter, pause, wrap, download) and Settings
+(sectioned: general, build, runtime, resources sliders, variables with `.env` import, domains, Git, danger zone).
+New-project wizard grouped into Web / Backend with version, services and storage.
+
+Tests: `tests/e2e/deploy-e2e.sh` now builds its archives from `tests/e2e/fixtures` and covers a Python + PostgreSQL +
+Redis + `/data` backend (persistence across versions, dump, password masking, isolation of the database).
+
 ## 4.5 Phase 4 — Documents (v1)
 
 **Editor.** TipTap with a slash menu (headings, lists, checklists, quotes, callouts, code, tables, images, dividers), a

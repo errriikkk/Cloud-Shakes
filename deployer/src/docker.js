@@ -106,4 +106,50 @@ async function follow(id, onText) {
     }
 }
 
-module.exports = { request, ensureImage, ensureNetwork, create, start, stop, remove, inspect, wait, stats, list, logs, follow };
+/** Parses a multiplexed stream incrementally; onFrame(type, buffer) with type 1=stdout 2=stderr. */
+function demuxer(onFrame) {
+    let pending = Buffer.alloc(0);
+    return chunk => {
+        pending = Buffer.concat([pending, chunk]);
+        let i = 0;
+        while (i + 8 <= pending.length) {
+            const len = pending.readUInt32BE(i + 4);
+            if (i + 8 + len > pending.length) break;
+            onFrame(pending[i], pending.subarray(i + 8, i + 8 + len));
+            i += 8 + len;
+        }
+        pending = pending.subarray(i);
+    };
+}
+
+/**
+ * Runs a fixed command inside a managed container (no shell unless the caller passes one).
+ * onStdout streams stdout (used for database dumps); otherwise output is collected (capped).
+ */
+async function exec(id, cmd, { user, env, onStdout, timeoutMs = 60000 } = {}) {
+    const e = await request('POST', `/containers/${id}/exec`, { AttachStdout: true, AttachStderr: true, Cmd: cmd, User: user, Env: env });
+    const res = await request('POST', `/exec/${e.Id}/start`, { Detach: false, Tty: false }, { raw: true, timeout: timeoutMs });
+    let stdout = ''; let stderr = '';
+    const feed = demuxer((type, buf) => {
+        if (type === 2) { if (stderr.length < 20000) stderr += buf.toString('utf8'); }
+        else if (onStdout) onStdout(buf);
+        else if (stdout.length < 200000) stdout += buf.toString('utf8');
+    });
+    await new Promise((resolve, reject) => { res.on('data', feed); res.on('end', resolve); res.on('error', reject); });
+    const info = await request('GET', `/exec/${e.Id}/json`);
+    return { exitCode: info.ExitCode, stdout, stderr };
+}
+
+const connect = (network, container, aliases = []) => request('POST', `/networks/${network}/connect`, { Container: container, EndpointConfig: { Aliases: aliases } });
+const networks = (labelFilters) => request('GET', `/networks?filters=${encodeURIComponent(JSON.stringify({ label: labelFilters }))}`);
+const removeNetwork = (name) => request('DELETE', `/networks/${name}`).catch(e => { if (e.status !== 404) throw e; });
+const createVolume = (name, labels) => request('POST', '/volumes/create', { Name: name, Labels: { 'shakes.managed': 'true', ...labels } });
+const volumes = (labelFilters) => request('GET', `/volumes?filters=${encodeURIComponent(JSON.stringify({ label: labelFilters }))}`);
+const removeVolume = (name) => request('DELETE', `/volumes/${name}?force=true`).catch(e => { if (e.status !== 404) throw e; });
+/** Disk usage of volumes (slow on big hosts: callers cache it). */
+const volumeUsage = () => request('GET', '/system/df?type=volume', undefined, { timeout: 30000 });
+
+module.exports = {
+    request, ensureImage, ensureNetwork, create, start, stop, remove, inspect, wait, stats, list, logs, follow,
+    exec, connect, networks, removeNetwork, createVolume, volumes, removeVolume, volumeUsage,
+};

@@ -17,8 +17,8 @@ model User {
   isAdmin                Boolean                   @default(false)
   isActive               Boolean                   @default(true)
   twoFactorEnabled       Boolean                   @default(false)
-  twoFactorSecret        String?                   // Encrypted TOTP secret (iv:tag:ciphertext)
-  twoFactorPendingSecret String?                   // Encrypted pending secret until confirmed
+  twoFactorSecret        String? // Encrypted TOTP secret (iv:tag:ciphertext)
+  twoFactorPendingSecret String? // Encrypted pending secret until confirmed
   twoFactorEnabledAt     DateTime?
   storageLimit           BigInt                    @default(53687091200) // 50 GB in bytes
   createdAt              DateTime                  @default(now())
@@ -52,22 +52,22 @@ model User {
 }
 
 model Folder {
-  id        String     @id @default(uuid())
-  name      String
-  ownerId   String
-  owner     User       @relation(fields: [ownerId], references: [id])
-  parentId  String?
-  parent    Folder?    @relation("SubFolders", fields: [parentId], references: [id], onDelete: Cascade)
-  children  Folder[]   @relation("SubFolders")
-  links     Link[]
-  files     File[]
-  documents Document[]
-  createdAt DateTime   @default(now())
+  id         String     @id @default(uuid())
+  name       String
+  ownerId    String
+  owner      User       @relation(fields: [ownerId], references: [id])
+  parentId   String?
+  parent     Folder?    @relation("SubFolders", fields: [parentId], references: [id], onDelete: Cascade)
+  children   Folder[]   @relation("SubFolders")
+  links      Link[]
+  files      File[]
+  documents  Document[]
+  createdAt  DateTime   @default(now())
   deletedAt  DateTime?
   trashBatch String?
   trashRoot  Boolean    @default(false)
   starred    Boolean    @default(false)
-  updatedAt DateTime   @updatedAt
+  updatedAt  DateTime   @updatedAt
 }
 
 model File {
@@ -89,12 +89,12 @@ model File {
   trashBatch       String?
   trashRoot        Boolean     @default(false)
   starred          Boolean     @default(false)
-
-  @@index([ownerId, deletedAt])
-  @@index([trashBatch])
   links            Link[]
   shares           FileShare[]
   scan             FileScan?
+
+  @@index([ownerId, deletedAt])
+  @@index([trashBatch])
 }
 
 model Link {
@@ -144,13 +144,13 @@ model CloudSettings {
 
 // ── Antivirus Scan ───────────────────────────────────────────────────
 model FileScan {
-  id          String    @id @default(uuid())
-  fileId      String    @unique
-  file        File      @relation(fields: [fileId], references: [id], onDelete: Cascade)
-  status      String    @default("pending") // pending, scanning, clean, infected, error
-  result      String?   // virus name if infected
-  scannedAt   DateTime?
-  createdAt   DateTime  @default(now())
+  id        String    @id @default(uuid())
+  fileId    String    @unique
+  file      File      @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  status    String    @default("pending") // pending, scanning, clean, infected, error
+  result    String? // virus name if infected
+  scannedAt DateTime?
+  createdAt DateTime  @default(now())
 }
 
 // ── Phase 2: Documents ───────────────────────────────────────────────
@@ -454,71 +454,71 @@ model UserStatus {
 
 // Claves de firma para el sistema de plugins
 model SigningKey {
-  id            String   @id @default(uuid())
-  keyId         String   @unique // Identificador público de la clave
-  publicKey     String   // Clave pública Ed25519 (hex)
-  privateKey    String?  // Clave privada (solo para la clave activa)
-  type          String   @default("signing") // root, signing
-  parentKeyId   String?  // Para clave raíz, null; para signing, referencia a root
-  expiresAt     DateTime?
-  isActive      Boolean  @default(true)
-  createdAt     DateTime @default(now())
-  revokedAt     DateTime?
+  id          String    @id @default(uuid())
+  keyId       String    @unique // Identificador público de la clave
+  publicKey   String // Clave pública Ed25519 (hex)
+  privateKey  String? // Clave privada (solo para la clave activa)
+  type        String    @default("signing") // root, signing
+  parentKeyId String? // Para clave raíz, null; para signing, referencia a root
+  expiresAt   DateTime?
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  revokedAt   DateTime?
 
-  signatures    PluginSignature[]
+  signatures PluginSignature[]
 }
 
 // Instancias self-hosted autenticadas
 model InstanceLicense {
-  id          String    @id @default(uuid())
-  licenseKey  String    @unique
-  instanceId  String    @unique // UUID de la instancia
-  name        String?   // Nombre de la instancia para display
-  plan        String    @default("free") // free, pro, enterprise
-  maxPlugins  Int       @default(10)
-  maxVersions Int       @default(3)
-  allowedPlugins String[] @default([]) // Plugins permitidos específicamente (vacío = todos)
-  blockedPlugins String[] @default([]) // Plugins bloqueados
-  isActive    Boolean   @default(true)
-  lastSeenAt  DateTime?
-  createdAt   DateTime  @default(now())
-  revokedAt   DateTime?
+  id             String    @id @default(uuid())
+  licenseKey     String    @unique
+  instanceId     String    @unique // UUID de la instancia
+  name           String? // Nombre de la instancia para display
+  plan           String    @default("free") // free, pro, enterprise
+  maxPlugins     Int       @default(10)
+  maxVersions    Int       @default(3)
+  allowedPlugins String[]  @default([]) // Plugins permitidos específicamente (vacío = todos)
+  blockedPlugins String[]  @default([]) // Plugins bloqueados
+  isActive       Boolean   @default(true)
+  lastSeenAt     DateTime?
+  createdAt      DateTime  @default(now())
+  revokedAt      DateTime?
 
   installations InstancePlugin[]
 }
 
 // Plugins instalados en una instancia self-hosted
 model InstancePlugin {
-  id            String         @id @default(uuid())
-  instanceId    String
-  instance      InstanceLicense @relation(fields: [instanceId], references: [id], onDelete: Cascade)
-  pluginId      String
-  plugin        Plugin         @relation(fields: [pluginId], references: [id], onDelete: Cascade)
-  version       String
-  status        String         @default("installed") // installed, enabled, disabled, error
-  capabilities  String[]       @default([]) // Capabilities aprobadas por el admin
-  config        Json           @default("{}")
-  checksum      String?        // SHA-256 del zip descargado
-  verifiedAt    DateTime?      // Última verificación exitosa
-  errorMessage  String?
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  id           String          @id @default(uuid())
+  instanceId   String
+  instance     InstanceLicense @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  pluginId     String
+  plugin       Plugin          @relation(fields: [pluginId], references: [id], onDelete: Cascade)
+  version      String
+  status       String          @default("installed") // installed, enabled, disabled, error
+  capabilities String[]        @default([]) // Capabilities aprobadas por el admin
+  config       Json            @default("{}")
+  checksum     String? // SHA-256 del zip descargado
+  verifiedAt   DateTime? // Última verificación exitosa
+  errorMessage String?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
 
   @@unique([instanceId, pluginId])
 }
 
 // Revocación de emergencia de plugins
 model PluginRevocation {
-  id          String   @id @default(uuid())
-  pluginId    String
-  plugin      Plugin   @relation(fields: [pluginId], references: [id], onDelete: Cascade)
-  version     String?  // Null = todas las versiones
-  reason      String
-  severity    String   @default("high") // low, medium, high, critical
-  revokedBy   String   // User ID que ejecutó la revocación
-  signature   String   // Firma de la revocación con clave raíz
-  createdAt   DateTime @default(now())
-  expiresAt   DateTime? // Null = permanente
+  id        String    @id @default(uuid())
+  pluginId  String
+  plugin    Plugin    @relation(fields: [pluginId], references: [id], onDelete: Cascade)
+  version   String? // Null = todas las versiones
+  reason    String
+  severity  String    @default("high") // low, medium, high, critical
+  revokedBy String // User ID que ejecutó la revocación
+  signature String // Firma de la revocación con clave raíz
+  createdAt DateTime  @default(now())
+  expiresAt DateTime? // Null = permanente
 
   @@unique([pluginId, version])
 }
@@ -545,18 +545,18 @@ model Plugin {
   minSdkVersion String?
 
   // Runtime
-  runtime       String  @default("js") // js, node, docker
-  entryPoint    String? // index.js para sandbox, Dockerfile para docker
+  runtime    String  @default("js") // js, node, docker
+  entryPoint String? // index.js para sandbox, Dockerfile para docker
 
   // Resources (configurables por tier)
-  cpuLimit     String @default("500m")
-  memoryLimit  String @default("128Mi")
-  timeout      Int    @default(5) // segundos para ejecución
-  ioTimeout    Int    @default(30) // segundos para I/O (http requests)
+  cpuLimit    String @default("500m")
+  memoryLimit String @default("128Mi")
+  timeout     Int    @default(5) // segundos para ejecución
+  ioTimeout   Int    @default(30) // segundos para I/O (http requests)
 
   // Security
-  allowedDomains String[] @default([])
-  requireApproval Boolean @default(true)
+  allowedDomains  String[] @default([])
+  requireApproval Boolean  @default(true)
 
   // Stats
   downloads   Int   @default(0)
@@ -566,11 +566,11 @@ model Plugin {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  versions      PluginVersion[]
-  installations UserPlugin[]
+  versions              PluginVersion[]
+  installations         UserPlugin[]
   instanceInstallations InstancePlugin[]
-  revocations   PluginRevocation[]
-  auditLogs     PluginAuditLog[]
+  revocations           PluginRevocation[]
+  auditLogs             PluginAuditLog[]
 }
 
 model PluginVersion {
@@ -590,10 +590,10 @@ model PluginVersion {
   signature    String? // Firma Ed25519 del checksum
 
   // Review
-  reviewStatus String  @default("pending") // pending, approved, rejected, failed
-  reviewResults Json?
-  sastResults  Json?
-  dependencyResults Json?
+  reviewStatus       String   @default("pending") // pending, approved, rejected, failed
+  reviewResults      Json?
+  sastResults        Json?
+  dependencyResults  Json?
   capabilityMismatch String[] @default([])
 
   // Docker (optional)
@@ -601,10 +601,10 @@ model PluginVersion {
   dockerfile  String?
 
   // Metadata
-  changelog       String?
-  minAppVersion   String?
-  deprecated      Boolean @default(false)
-  deprecationNote String?
+  changelog        String?
+  minAppVersion    String?
+  deprecated       Boolean @default(false)
+  deprecationNote  String?
   isSecurityUpdate Boolean @default(false)
 
   createdAt   DateTime  @default(now())
@@ -657,24 +657,24 @@ model PluginLog {
 
 // Capabilities declaradas por un plugin (por versión)
 model PluginCapability {
-  id         String         @id @default(uuid())
-  versionId  String
-  version    PluginVersion  @relation(fields: [versionId], references: [id], onDelete: Cascade)
-  name       String // http:request, fs:read, fs:write, storage:write, etc.
-  enabled    Boolean        @default(true)
+  id        String        @id @default(uuid())
+  versionId String
+  version   PluginVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  name      String // http:request, fs:read, fs:write, storage:write, etc.
+  enabled   Boolean       @default(true)
 
   @@unique([versionId, name])
 }
 
 // Firmas de plugins (una por cada signing key usada)
 model PluginSignature {
-  id          String        @id @default(uuid())
-  versionId   String
-  version     PluginVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
-  keyId       String
-  key         SigningKey    @relation(fields: [keyId], references: [id])
-  signature   String        // Firma Ed25519 en hex
-  signedAt    DateTime      @default(now())
+  id        String        @id @default(uuid())
+  versionId String
+  version   PluginVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  keyId     String
+  key       SigningKey    @relation(fields: [keyId], references: [id])
+  signature String // Firma Ed25519 en hex
+  signedAt  DateTime      @default(now())
 
   @@unique([versionId, keyId])
 }
@@ -684,11 +684,11 @@ model PluginAuditLog {
   id         String   @id @default(uuid())
   pluginId   String
   plugin     Plugin   @relation(fields: [pluginId], references: [id], onDelete: Cascade)
-  action     String   // publish, update, revoke, install, enable, disable, verify_fail
+  action     String // publish, update, revoke, install, enable, disable, verify_fail
   version    String?
-  instanceId String?  // Para instalaciones en instancias
-  userId     String?  // Usuario que ejecutó la acción
-  metadata   Json?    // Datos adicionales
+  instanceId String? // Para instalaciones en instancias
+  userId     String? // Usuario que ejecutó la acción
+  metadata   Json? // Datos adicionales
   ipAddress  String?
   createdAt  DateTime @default(now())
 
@@ -768,33 +768,33 @@ model BackupConfig {
 }
 
 model Backup {
-  id          String       @id @default(uuid())
-  configId    String
-  config      BackupConfig @relation(fields: [configId], references: [id], onDelete: Cascade)
-  status      String       @default("pending") // pending, in_progress, success, failed
-  filename    String?
-  size        BigInt?
-  error       String?
-  log         String?      // Log output from backup
-  startedAt   DateTime     @default(now())
-  completedAt DateTime?
-  expiresAt   DateTime?
+  id              String       @id @default(uuid())
+  configId        String
+  config          BackupConfig @relation(fields: [configId], references: [id], onDelete: Cascade)
+  status          String       @default("pending") // pending, in_progress, success, failed
+  filename        String?
+  size            BigInt?
+  error           String?
+  log             String? // Log output from backup
+  startedAt       DateTime     @default(now())
+  completedAt     DateTime?
+  expiresAt       DateTime?
   // Integrity: re-read + decrypt + checksum after upload; weekly test restore
-  verifiedAt  DateTime?
-  verifyLog   String?
+  verifiedAt      DateTime?
+  verifyLog       String?
   restoreTestedAt DateTime?
   restoreTestOk   Boolean?
-  initiatorId String? // If triggered manually
-  initiator   User?        @relation("BackupInitiator", fields: [initiatorId], references: [id], onDelete: SetNull)
+  initiatorId     String? // If triggered manually
+  initiator       User?        @relation("BackupInitiator", fields: [initiatorId], references: [id], onDelete: SetNull)
 }
 
 // ── Push Notifications ─────────────────────────────────────────────────────
 model PushSubscription {
   id        String   @id @default(uuid())
   userId    String
-  endpoint  String   // Push service endpoint URL
-  p256dh    String   // Public key for encryption
-  auth      String   // Auth secret
+  endpoint  String // Push service endpoint URL
+  p256dh    String // Public key for encryption
+  auth      String // Auth secret
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -805,30 +805,48 @@ model PushSubscription {
 // SHAKES Deploy
 // ---------------------------------------------------------------------------
 model Project {
-  id             String          @id @default(uuid())
-  name           String
-  slug           String          @unique
-  description    String          @default("")
-  repoUrl        String?
-  branch         String          @default("main")
-  gitToken       String? // encrypted (encryptCredential)
-  runtime        String          @default("static") // static | spa | node
-  rootDir        String          @default("")
-  installCommand String          @default("")
-  buildCommand   String          @default("")
-  startCommand   String          @default("")
-  outputDir      String          @default(".")
-  appPort        Int             @default(3000)
-  cpu            Float           @default(0.5)
-  memoryMb       Int             @default(512)
-  webhookSecret  String
-  autoDeploy     Boolean         @default(true)
-  createdById    String
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  envVars        ProjectEnvVar[]
-  domains        ProjectDomain[]
-  deployments    Deployment[]
+  id                String           @id @default(uuid())
+  name              String
+  slug              String           @unique
+  description       String           @default("")
+  repoUrl           String?
+  branch            String           @default("main")
+  gitToken          String? // encrypted (encryptCredential)
+  runtime           String           @default("static") // static | spa | node
+  rootDir           String           @default("")
+  installCommand    String           @default("")
+  buildCommand      String           @default("")
+  startCommand      String           @default("")
+  outputDir         String           @default(".")
+  appPort           Int              @default(3000)
+  cpu               Float            @default(0.5)
+  memoryMb          Int              @default(512)
+  webhookSecret     String
+  autoDeploy        Boolean          @default(true)
+  runtimeVersion    String           @default("") // node: 18|20|22 · python: 3.11|3.12|3.13 ("" = default)
+  healthCheckPath   String           @default("/")
+  releaseCommand    String           @default("") // runs before each release (migrations…), with service access
+  persistentStorage Boolean          @default(false) // volume mounted at /data
+  createdById       String
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+  envVars           ProjectEnvVar[]
+  domains           ProjectDomain[]
+  deployments       Deployment[]
+  services          ProjectService[]
+}
+
+/// Managed backing service (one per kind and environment), private to the project's network.
+model ProjectService {
+  id          String   @id @default(uuid())
+  projectId   String
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  environment String // production | preview
+  kind        String // postgres | redis
+  password    String // encrypted
+  createdAt   DateTime @default(now())
+
+  @@unique([projectId, environment, kind])
 }
 
 model ProjectEnvVar {
@@ -838,6 +856,7 @@ model ProjectEnvVar {
   environment String // production | preview
   key         String
   value       String // encrypted
+
   @@unique([projectId, environment, key])
 }
 
@@ -875,5 +894,6 @@ model Deployment {
   trigger          String    @default("manual") // manual | webhook | rollback
   createdAt        DateTime  @default(now())
   finishedAt       DateTime?
+
   @@index([projectId, environment, createdAt])
 }

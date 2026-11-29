@@ -17,7 +17,16 @@ wait_dep() { for i in $(seq 1 200); do st=$(C $API/api/deploy/deployments/$1 | j
 site() { for i in $(seq 1 30); do out=$(curl -s --max-time 15 --resolve "$1:443:127.0.0.1" "https://$1${2:-/}"); [ -n "$out" ] && { echo "$out"; return; }; sleep 3; done; }
 mkproj() { C -X POST $API/api/deploy/projects -H 'Content-Type: application/json' -d "$1" | j "['id']"; }
 zipdeploy() { C -X POST "$API/api/deploy/projects/$1/deployments/zip?environment=production" -F "file=@$2;type=application/zip" | j "['id']"; }
-D=/tmp/deploy-e2e
+# ZIP archives are built from tests/e2e/fixtures (kept in the repo, so the suite is self-contained)
+FIX="$(cd "$(dirname "$0")" && pwd)/fixtures"
+D=$(mktemp -d /tmp/deploy-e2e.XXXXXX)
+mkzip() { python3 -c "import sys,os,zipfile
+src,dst=sys.argv[1:3]
+with zipfile.ZipFile(dst,'w',zipfile.ZIP_DEFLATED) as z:
+    for r,_,fs in os.walk(src):
+        for f in fs: z.write(os.path.join(r,f), os.path.relpath(os.path.join(r,f), src))" "$1" "$2"; }
+for f in v1 v2 broken pyapp; do mkzip "$FIX/$f" "$D/$f.zip"; done
+mkzip "$FIX/vite-app" "$D/vite.zip"
 
 echo "== deployer"
 check "deployer reachable" "$(C $API/api/deploy/status | j "['deployer']")" "ok"
@@ -78,12 +87,50 @@ check "bad signature rejected" "$(curl -s $R -o /dev/null -w '%{http_code}' -X P
 WH=$(curl -s $R -X POST $API/api/deploy/hooks/github/$P3 -H 'X-GitHub-Event: push' -H 'Content-Type: application/json' -H "X-Hub-Signature-256: sha256=$SIG" -d "$BODY" | j "['deploymentId']")
 check "push triggers a deployment" "$(wait_dep $WH)" "ready"
 
-echo "== 6. Cleanup"
-for P in $P1 $P2 $P3; do C -o /dev/null -X DELETE $API/api/deploy/projects/$P; done
+echo "== 6. Python backend: PostgreSQL + Redis + release command + /data volume"
+P4=$(mkproj '{"name":"e2e python","slug":"e2e-python","runtime":"python","runtimeVersion":"3.13","installCommand":"python -m venv .venv && pip install --no-cache-dir -r requirements.txt","startCommand":"python app.py","releaseCommand":"python release.py","appPort":8000,"healthCheckPath":"/health","persistentStorage":true,"memoryMb":384,"services":["postgres","redis"]}')
+DP1=$(zipdeploy $P4 $D/pyapp.zip); check "python backend deployed" "$(wait_dep $DP1)" "ready"
+LOG=$(C $API/api/deploy/deployments/$DP1 | j "['buildLog']")
+has "postgres provisioned" "$LOG" "postgres ready"
+has "redis provisioned" "$LOG" "redis ready"
+has "release command ran" "$LOG" "Release command finished"
+has "health check on custom path" "$LOG" "GET /health"
+H1=$(site e2e-python.shakes.es /hit)
+check "postgres write" "$(echo "$H1" | j "['db']")" "1"
+check "redis write" "$(echo "$H1" | j "['redis']")" "1"
+check "/data write" "$(echo "$H1" | j "['file']")" "1"
+has "python version selected" "$(echo "$H1" | j "['python']")" "^3\.13"
+DP2=$(zipdeploy $P4 $D/pyapp.zip); check "second version deployed" "$(wait_dep $DP2)" "ready"
+H2=$(site e2e-python.shakes.es /hit)
+check "database persists across versions" "$(echo "$H2" | j "['db']")" "2"
+check "redis persists across versions" "$(echo "$H2" | j "['redis']")" "2"
+check "/data persists across versions" "$(echo "$H2" | j "['file']")" "2"
+SVC=$(C $API/api/deploy/projects/$P4/services)
+PGID=$(echo "$SVC" | python3 -c "import sys,json;print([s['id'] for s in json.load(sys.stdin)['services'] if s['kind']=='postgres'][0])")
+check "postgres reported running" "$(echo "$SVC" | python3 -c "import sys,json;print([s['runtime']['state'] for s in json.load(sys.stdin)['services'] if s['kind']=='postgres'][0])")" "running"
+PW=$(C $API/api/deploy/projects/$P4/services/$PGID/credentials | j "['password']")
+check "db password masked in build log" "$(C $API/api/deploy/deployments/$DP2 | j "['buildLog']" | grep -c "$PW")" "0"
+check "pg_dump backup downloads" "$(C $API/api/deploy/projects/$P4/services/$PGID/dump | head -c 5)" "PGDMP"
+check "service delete needs confirmation" "$(C -o /dev/null -w '%{http_code}' -X DELETE $API/api/deploy/projects/$P4/services/$PGID -H 'Content-Type: application/json' -d '{}')" "400"
+PGC=$(docker ps --filter label=shakes.project=$P4 --filter label=shakes.service=postgres -q | head -1)
+PGIP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $PGC)
+GW=$(echo "$PGIP" | sed 's/\.[0-9]*$/.1/')
+check "postgres has no published ports" "$(docker port $PGC | wc -l)" "0"
+check "postgres runs unprivileged" "$(docker exec $PGC id -u)" "70"
+check "postgres has no internet" "$(docker exec $PGC sh -c 'nc -z -w 3 1.1.1.1 443 >/dev/null 2>&1 && echo OPEN || echo BLOCKED')" "BLOCKED"
+check "postgres cannot reach the host" "$(docker exec $PGC sh -c "nc -z -w 3 $GW 2222 >/dev/null 2>&1 && echo OPEN || echo BLOCKED")" "BLOCKED"
+CID=$(docker ps --filter label=shakes.project=$P3 --filter label=shakes.role=app -q | head -1)
+check "other projects cannot reach the database" "$(probe $PGIP 5432)" "BLOCKED"
+
+echo "== 7. Cleanup"
+for P in $P1 $P2 $P3 $P4; do C -o /dev/null -X DELETE $API/api/deploy/projects/$P; done
 sleep 3
 # Only this run's projects: real user projects may be deployed on the same host
 check "no e2e containers left" "$(docker ps -a --filter label=shakes.role=app --format '{{.Names}}' | grep -c '^shakes-e2e-')" "0"
-check "no e2e Caddy sites left" "$(for P in $P1 $P2 $P3; do ls /etc/caddy/shakes.d/$P-*.caddy 2>/dev/null; done | wc -l)" "0"
+check "no e2e volumes left" "$(docker volume ls --filter label=shakes.project=$P4 -q | wc -l)" "0"
+check "no e2e networks left" "$(docker network ls --filter label=shakes.project=$P4 -q | wc -l)" "0"
+check "no e2e Caddy sites left" "$(for P in $P1 $P2 $P3 $P4; do ls /etc/caddy/shakes.d/$P-*.caddy 2>/dev/null; done | wc -l)" "0"
 check "hs still OK" "$(curl -s -o /dev/null -w '%{http_code}' --resolve hs.shakes.es:443:127.0.0.1 https://hs.shakes.es/key)" "400"
 check "smr still OK" "$(curl -s -o /dev/null -w '%{http_code}' --resolve smr.shakes.es:443:127.0.0.1 https://smr.shakes.es/)" "200"
+rm -rf "$D"
 echo "== RESULT: $PASS passed, $FAILN failed"
