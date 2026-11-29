@@ -425,7 +425,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
     if (!user) return null;
 
-    const isFullBleedRoute = /^\/dashboard\/(chat)(\/|$)/.test(pathname);
+    const isFullBleedRoute = /^\/dashboard\/(chat)(\/|$)/.test(pathname) || /^\/dashboard\/documents\/[^/]+$/.test(pathname);
 
     const isOfficeEditor = false;
 

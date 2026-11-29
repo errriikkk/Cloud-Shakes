@@ -10,6 +10,8 @@ const createSchema = z.object({
   title: z.string().min(1).max(240).optional(),
   folderId: z.string().uuid().nullable().optional(),
   content: z.any().optional(),
+  icon: z.string().max(16).nullable().optional(),
+  tags: z.array(z.string().min(1).max(40)).max(20).optional(),
 });
 
 const updateSchema = z.object({
@@ -67,6 +69,17 @@ export const hasDocAccess = (req: AuthRequest, doc: { ownerId: string; content: 
 };
 
 const canAccess = (req: AuthRequest, doc: { ownerId: string; content: any }) => hasDocAccess(req, doc, 'read');
+const plainText = (node: any): string => {
+  const out: string[] = [];
+  const walk = (n: any) => {
+    if (!n || typeof n !== 'object') return;
+    if (typeof n.text === 'string') out.push(n.text);
+    if (Array.isArray(n.content)) n.content.forEach(walk);
+    if (n.type === 'paragraph' || n.type === 'heading') out.push(' ');
+  };
+  walk(node);
+  return out.join('').replace(/\s+/g, ' ').trim();
+};
 const randomId = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
 router.get('/', protect, requirePermission('view_documents'), async (req: AuthRequest, res, next) => {
@@ -74,11 +87,11 @@ router.get('/', protect, requirePermission('view_documents'), async (req: AuthRe
     const q = String(req.query.q || '').trim();
     const folderId = req.query.folderId;
     const page = Math.max(1, Number(req.query.page || 1));
-    const limit = Math.min(100, Math.max(1, Number(req.query.limit || 30)));
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit || 200)));
     const whereBase: any = {};
     if (folderId === 'null') whereBase.folderId = null;
     else if (typeof folderId === 'string' && folderId.length > 0) whereBase.folderId = folderId;
-    if (q.length >= 2) whereBase.title = { contains: q, mode: 'insensitive' };
+    if (q.length >= 2) whereBase.OR = [{ title: { contains: q, mode: 'insensitive' } }, { tags: { has: q.replace(/^#/, '') } }];
 
     const [owned, others] = await Promise.all([
       prisma.document.findMany({
@@ -105,7 +118,22 @@ router.get('/', protect, requirePermission('view_documents'), async (req: AuthRe
     const shared = others.filter((doc) => hasDocAccess(req, doc as any, 'read'));
     const merged = [...owned, ...shared].sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt));
     const total = merged.length;
-    const data = merged.slice((page - 1) * limit, page * limit);
+    // Light summaries: the list never ships document bodies or server metadata (ACL, comments)
+    const data = merged.slice((page - 1) * limit, page * limit).map((d: any) => {
+      const c = (d.content || {}) as any;
+      const comments = Array.isArray(c.__comments) ? c.__comments : [];
+      const suggestions = Array.isArray(c.__suggestions) ? c.__suggestions : [];
+      const text = plainText(c);
+      return {
+        id: d.id, title: d.title, icon: d.icon ?? null, coverUrl: d.coverUrl ?? null, tags: d.tags || [], starred: !!d.starred,
+        createdAt: d.createdAt, updatedAt: d.updatedAt, owner: d.owner, lastModifiedBy: d.lastModifiedBy, folder: d.folder,
+        mine: d.ownerId === req.user.id,
+        commentsCount: comments.filter((x: any) => !x?.resolved).length,
+        suggestionsCount: suggestions.filter((x: any) => !x?.status || x.status === 'pending').length,
+        excerpt: text.slice(0, 180),
+        words: (text.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || []).length,
+      };
+    });
     res.json({ data, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } });
   } catch (err) {
     next(err);
@@ -114,15 +142,18 @@ router.get('/', protect, requirePermission('view_documents'), async (req: AuthRe
 
 router.post('/', protect, requirePermission('create_documents'), async (req: AuthRequest, res, next) => {
   try {
-    const { title, folderId, content } = createSchema.parse(req.body);
+    const { title, folderId, content, icon, tags } = createSchema.parse(req.body);
     const doc = await prisma.document.create({
       data: {
         title: title || 'Untitled document',
         folderId: folderId ?? null,
-        content: content || { type: 'doc', content: [{ type: 'paragraph' }], __comments: [], __suggestions: [] },
+        // Templates send a body; server metadata (__acl…) is never taken from the client
+        content: { ...(content && typeof content === 'object' && !Array.isArray(content) ? BODY(content) : { type: 'doc', content: [{ type: 'paragraph' }] }), __comments: [], __suggestions: [] },
+        icon: icon ?? null,
+        tags: tags ?? [],
         ownerId: req.user.id,
         lastModifiedById: req.user.id,
-      },
+      } as any,
     });
     await createActivity(req.user.id, 'document', 'create', doc.id, 'document', doc.title);
     res.status(201).json(doc);
@@ -153,9 +184,10 @@ router.put('/:id', protect, requirePermission('edit_documents'), async (req: Aut
     if (!hasDocAccess(req, existing as any, 'edit')) return res.status(403).json({ message: 'Not authorized' });
     // Snapshot on request, or at most every 10 minutes while editing (not on every keystroke)
     const changed = payload.content !== undefined || (payload.title !== undefined && payload.title !== existing.title);
-    if (payload.saveVersion || changed) {
+    if (changed && !payload.saveVersion) {
+      // Automatic history: keep the previous state at most every 10 minutes
       const last = await prisma.documentVersion.findFirst({ where: { documentId: existing.id }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
-      if (payload.saveVersion || !last || Date.now() - last.createdAt.getTime() > VERSION_EVERY_MS) {
+      if (!last || Date.now() - last.createdAt.getTime() > VERSION_EVERY_MS) {
         await prisma.documentVersion.create({ data: { documentId: existing.id, title: existing.title, content: existing.content as any } });
       }
     }
@@ -173,6 +205,10 @@ router.put('/:id', protect, requirePermission('edit_documents'), async (req: Aut
         lastModifiedById: req.user.id,
       } as any,
     });
+    // "Save version" captures the state the user is looking at (after this update)
+    if (payload.saveVersion) {
+      await prisma.documentVersion.create({ data: { documentId: updated.id, title: updated.title, content: updated.content as any } });
+    }
     // One activity entry per editing session, not per autosave
     const recent = Date.now() - existing.updatedAt.getTime() < VERSION_EVERY_MS && existing.lastModifiedById === req.user.id;
     if (!recent || payload.saveVersion) await createActivity(req.user.id, 'document', 'edit', updated.id, 'document', updated.title);
@@ -317,7 +353,7 @@ router.patch('/:id/suggestions/:suggestionId', protect, requirePermission('revie
     if (!['accept', 'reject'].includes(action)) return res.status(400).json({ message: 'Invalid action' });
     const doc = await prisma.document.findUnique({ where: { id } });
     if (!doc) return res.status(404).json({ message: 'Document not found' });
-    if (!canAccess(req, doc as any)) return res.status(403).json({ message: 'Not authorized' });
+    if (!hasDocAccess(req, doc as any, 'review')) return res.status(403).json({ message: 'Not authorized' });
     const content = (doc.content || {}) as Record<string, any>;
     const suggestions = Array.isArray(content.__suggestions) ? content.__suggestions : [];
     const updatedSuggestions = suggestions.map((s: any) =>

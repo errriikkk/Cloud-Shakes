@@ -96,7 +96,7 @@ existing routes migrate there as they are touched.
 | 1 | Audit, plan, risks | **Done** |
 | 2 | Design system (tokens, light/dark/system), logo & icons, split login, navigation by category, Ctrl+K palette, dashboard | **Done** (passkeys and e-mail recovery pending: need WebAuthn backend / SMTP) |
 | 3 | Drive: favourites, trash/restore, copy, tags, versions, access log, compact view | **Partly done**: trash (30-day retention, batch restore, purge), favourites, recent. Pending: versions, copy/duplicate, tags, link access log, compact view |
-| 4 | Documents: slash commands, block drag handles, TOC, autosave states, templates, export/import, databases | Pending |
+| 4 | Documents: slash commands, block moves, TOC, autosave states, templates, export/import (databases → later) | Done (v1) |
 | 5 | Deploy: projects, Git/ZIP, isolated builds, environments, domains/HTTPS, rollback, logs | **Done (v1)** — see §4.4. Pending: request/latency/error metrics per project, image scanning, build cache |
 | 6 | Infrastructure & backups: server metrics, scoped Docker manager, scheduled/encrypted/off-site backups + restore tests | **Partly done**: real host/disk/service metrics, backup engine (local + S3), verification, restore drills. Pending: Docker manager, alerts, health checks for web/MinIO, SSH destination |
 | 7 | Projects, tasks, productivity relations | Pending |
@@ -188,3 +188,38 @@ other blocks. Certificates are issued automatically by Caddy.
 encrypted token.
 
 **Permissions.** Admins or the `deploy_apis` permission.
+
+## 4.5 Phase 4 — Documents (v1)
+
+**Editor.** TipTap with a slash menu (headings, lists, checklists, quotes, callouts, code, tables, images, dividers), a
+selection bubble menu, image paste/drop upload to Drive, block moves (Alt+↑/↓) and duplicate (Mod+D). A `docBody()`
+sanitizer ensures only a valid ProseMirror document reaches the editor.
+
+**Page.** Icon, cover (gradient or uploaded image), title, tags, favorite; clickable outline; word count and reading time;
+reading mode (Ctrl+Shift+E) and presentation mode (slides split at H1/H2 or dividers, keyboard navigation, fullscreen).
+Side panel: outline, comments (resolve), suggestions (accept/reject), versions (save now, restore with confirmation) and
+access (live presence, people with access, sharing by level).
+
+**Autosave.** One request in flight at a time, the latest state always wins, explicit states (unsaved / saving / saved /
+error + retry with backoff), Ctrl+S, warning before leaving with pending changes. Metadata-only changes do not resend the body.
+Versions: automatic at most every 10 minutes of editing, plus "Save version" which captures the current state; restoring
+first stores the current state as a version.
+
+**Export / import.** PDF (print), Markdown, standalone HTML and JSON; Markdown import into a document or as a new document
+(converted through the editor schema).
+
+**List.** Templates (meeting notes, project plan, tech spec, runbook, journal), filters (all / favorites / mine / shared),
+tag chips, search by title or `#tag`, recents, grid and list views, delete with confirmation. The API returns light
+summaries (excerpt, word count, open comments) instead of full documents, without the former 30-item cut-off.
+
+**Security fixes in this phase.** Client-sent `__acl/__comments/__suggestions` are ignored on create and update (an editor
+could previously grant themselves access); realtime `doc:content` is relayed only from sockets that joined the room with
+edit rights (previously any connected socket could push content into any document room) and no longer replays cached
+state to late joiners; accepting/rejecting suggestions requires review level (was read).
+
+**Known limits.** Realtime editing is last-writer-wins (no CRDT); simultaneous typing in the same document by two people
+can overwrite each other. Images (and covers) the document owner embeds are viewable by the people the document is shared
+with; images a collaborator embeds stay readable only to users with access to that collaborator's file. Databases/table views
+inside documents are deferred.
+
+Tests: `tests/e2e/docs-e2e.sh`.

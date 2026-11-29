@@ -9,7 +9,7 @@ import { LIMITS } from '../config/limits';
 import { createActivity } from './activity';
 import { getCloudSettingsCached } from './cloudSettings';
 import { redisGetJson, redisSetJson } from '../utils/redisCache';
-import { canReadFile, canModifyFile, canWriteFolder, safeObjectSuffix, sanitizeFilename } from '../utils/fileAccess';
+import { canReadFile, canViewViaDocument, canModifyFile, canWriteFolder, safeObjectSuffix, sanitizeFilename } from '../utils/fileAccess';
 import { streamStoredFile } from '../utils/fileStream';
 import { getQuota, normaliseMime, scanObject } from './uploads';
 
@@ -340,7 +340,7 @@ router.get('/:id/preview', protect, async (req: AuthRequest, res, next) => {
             file = await prisma.file.findUnique({ where: { id: fileId } });
             if (file) await redisSetJson(cacheKey, file, PREVIEW_FILE_CACHE_TTL);
         }
-        if (!file || !(await canReadFile(req.user, file))) {
+        if (!file || !((await canReadFile(req.user, file)) || (await canViewViaDocument(req.user, file)))) {
             return res.status(404).json({ message: 'File not found' });
         }
         const speedKB = parseInt(process.env.MAX_PREVIEW_SPEED || '0', 10);

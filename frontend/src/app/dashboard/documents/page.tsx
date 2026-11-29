@@ -1,231 +1,346 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import axios from "axios";
+import { FileText, Plus, Search, Star, Trash2, LayoutGrid, List, Users, MessageSquare, Loader2, Upload, X, Clock3 } from "lucide-react";
 import { API_ENDPOINTS } from "@/lib/api";
 import { PermissionGuard } from "@/components/PermissionGuard";
-import { Button } from "@/components/ui/Button";
-import { Input } from "@/components/ui/Input";
-import { Clock3, FileText, Plus, Search, SortAsc, Trash2 } from "lucide-react";
+import { ConfirmModal } from "@/components/ConfirmModal";
+import { Modal } from "@/components/ui/Modal";
 import { usePermission } from "@/hooks/usePermission";
-import { useTranslation } from "@/lib/i18n";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
-import { showPermissionDenied } from "@/lib/permissionFeedback";
+import { DOC_TEMPLATES, coverStyle } from "@/lib/docTemplates";
+import { cn } from "@/lib/utils";
 
+type Person = { id: string; username: string; displayName?: string } | null;
 type DocItem = {
-  id: string;
-  title: string;
-  updatedAt: string;
-  commentsCount?: number;
-  suggestionsCount?: number;
+  id: string; title: string; icon: string | null; coverUrl: string | null; tags: string[]; starred: boolean;
+  createdAt: string; updatedAt: string; owner?: Person; lastModifiedBy?: Person; mine: boolean;
+  commentsCount: number; suggestionsCount: number; excerpt: string; words: number;
 };
+type Filter = "all" | "starred" | "mine" | "shared";
+
+const ago = (iso: string) => {
+  const s = Math.round((Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return "ahora";
+  if (s < 3600) return `hace ${Math.floor(s / 60)} min`;
+  if (s < 86400) return `hace ${Math.floor(s / 3600)} h`;
+  if (s < 7 * 86400) return `hace ${Math.floor(s / 86400)} d`;
+  return new Date(iso).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" });
+};
+const who = (p?: Person) => p?.displayName || p?.username || "—";
 
 export default function DocumentsPage() {
+  const router = useRouter();
   const { canCreateDocuments, canDeleteDocuments } = usePermission();
-  const { t, locale } = useTranslation();
   const [documents, setDocuments] = useState<DocItem[]>([]);
   const [q, setQ] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [sortBy, setSortBy] = useState<"recent" | "title" | "activity">("recent");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [tag, setTag] = useState<string | null>(null);
+  const [view, setView] = useState<"grid" | "list">("grid");
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [creating, setCreating] = useState<string | null>(null);
+  const [toDelete, setToDelete] = useState<DocItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const importRef = useRef<HTMLInputElement>(null);
 
-  // Dynamic document title
-  const docsTitle = useMemo(() => {
-    const lang = locale === 'es' ? 'es' : 'en';
-    const title = lang === 'es' ? 'Documentos' : 'Documents';
-    if (q.trim()) {
-      return `(${documents.length}) ${q} - ${lang === 'es' ? 'búsqueda' : 'search'} - ${title}`;
-    }
-    const label = lang === 'es' ? 'documentos' : 'documents';
-    return `${title} (${documents.length} ${label}) - ${title}`;
-  }, [documents.length, q, locale]);
-  
-  useDocumentTitle(docsTitle);
+  useDocumentTitle("Documentos");
+  useEffect(() => { const v = localStorage.getItem("docs:view"); if (v === "list" || v === "grid") setView(v); }, []);
+  useEffect(() => { localStorage.setItem("docs:view", view); }, [view]);
 
   const fetchDocuments = useCallback(async () => {
-    setLoading(true);
+    setError(null);
     try {
-      const res = await axios.get(API_ENDPOINTS.DOCUMENTS.BASE, { params: { q }, withCredentials: true });
+      const res = await axios.get(API_ENDPOINTS.DOCUMENTS.BASE, { params: { q: q.trim() || undefined, limit: 500 }, withCredentials: true });
       setDocuments(res.data?.data || []);
-    } finally {
-      setLoading(false);
-    }
+    } catch (e: any) {
+      setError(e?.response?.data?.message || "No se pudieron cargar los documentos");
+    } finally { setLoading(false); }
   }, [q]);
 
-  useEffect(() => {
-    const timer = setTimeout(fetchDocuments, 220);
-    return () => clearTimeout(timer);
-  }, [fetchDocuments]);
+  useEffect(() => { const t = setTimeout(fetchDocuments, q ? 220 : 0); return () => clearTimeout(t); }, [fetchDocuments, q]);
 
-  const createDocument = useCallback(async () => {
-    setCreating(true);
+  const create = useCallback(async (templateId: string) => {
+    const tpl = DOC_TEMPLATES.map(f => f()).find(t => t.id === templateId);
+    if (!tpl) return;
+    setCreating(templateId);
     try {
-      const res = await axios.post(
-        API_ENDPOINTS.DOCUMENTS.BASE,
-        { title: "Untitled document" },
-        { withCredentials: true }
-      );
-      const id = res.data?.id;
-      if (id) window.location.href = `/dashboard/documents/${id}`;
-    } finally {
-      setCreating(false);
+      const { data } = await axios.post(API_ENDPOINTS.DOCUMENTS.BASE, {
+        title: tpl.title, content: tpl.content, icon: tpl.id === "blank" ? null : tpl.icon,
+      }, { withCredentials: true });
+      if (data?.id) router.push(`/dashboard/documents/${data.id}`);
+    } catch (e: any) {
+      setError(e?.response?.data?.message || "No se pudo crear el documento");
+      setCreating(null);
     }
-  }, []);
+  }, [router]);
 
-  const removeDocument = useCallback(async (id: string) => {
-    await axios.delete(API_ENDPOINTS.DOCUMENTS.DETAIL(id), { withCredentials: true });
-    setDocuments((prev) => prev.filter((d) => d.id !== id));
-  }, []);
+  const importFile = useCallback(async (file: File) => {
+    if (file.size > 5 * 1024 * 1024) { setError("Archivo demasiado grande (máx. 5 MB)"); return; }
+    setCreating("import");
+    try {
+      const { markdownToHtml } = await import("@/lib/markdown");
+      const md = await file.text();
+      const m = /^#\s+(.+)\n/.exec(md);
+      const title = (m?.[1] || file.name.replace(/\.(md|markdown|txt)$/i, "")).trim().slice(0, 240) || "Importado";
+      const html = markdownToHtml(m ? md.slice(m[0].length) : md);
+      // Convert through the editor schema in the browser, so the stored document is valid TipTap JSON
+      const [{ generateJSON }, StarterKit, TaskList, TaskItem, Table, TableRow, TableCell, TableHeader, Image, Link2, Highlight, Underline] = await Promise.all([
+        import("@tiptap/core"), import("@tiptap/starter-kit"), import("@tiptap/extension-task-list"), import("@tiptap/extension-task-item"),
+        import("@tiptap/extension-table"), import("@tiptap/extension-table-row"), import("@tiptap/extension-table-cell"), import("@tiptap/extension-table-header"),
+        import("@tiptap/extension-image"), import("@tiptap/extension-link"), import("@tiptap/extension-highlight"), import("@tiptap/extension-underline"),
+      ]);
+      const { Callout } = await import("@/components/editor/extensions");
+      const content = generateJSON(html, [
+        StarterKit.default, TaskList.default, TaskItem.default.configure({ nested: true }), Table.default, TableRow.default, TableCell.default, TableHeader.default,
+        Image.default, Link2.default, Highlight.default, Underline.default, Callout,
+      ]);
+      const { data } = await axios.post(API_ENDPOINTS.DOCUMENTS.BASE, { title, content }, { withCredentials: true });
+      if (data?.id) router.push(`/dashboard/documents/${data.id}`);
+    } catch (e: any) {
+      setError(e?.response?.data?.message || "No se pudo importar el archivo");
+      setCreating(null);
+    }
+  }, [router]);
 
-  const countLabel = useMemo(() => `${documents.length} documento(s)`, [documents.length]);
-  const sortedDocuments = useMemo(() => {
-    const copy = [...documents];
-    if (sortBy === "title") {
-      copy.sort((a, b) => (a.title || "").localeCompare(b.title || ""));
-      return copy;
-    }
-    if (sortBy === "activity") {
-      copy.sort(
-        (a, b) =>
-          ((b.commentsCount || 0) + (b.suggestionsCount || 0)) -
-          ((a.commentsCount || 0) + (a.suggestionsCount || 0))
-      );
-      return copy;
-    }
-    copy.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-    return copy;
-  }, [documents, sortBy]);
-  const totalComments = useMemo(
-    () => documents.reduce((acc, d) => acc + (d.commentsCount || 0), 0),
-    [documents]
-  );
-  const totalSuggestions = useMemo(
-    () => documents.reduce((acc, d) => acc + (d.suggestionsCount || 0), 0),
-    [documents]
-  );
+  const toggleStar = async (d: DocItem) => {
+    setDocuments(prev => prev.map(x => (x.id === d.id ? { ...x, starred: !d.starred } : x)));
+    try { await axios.put(API_ENDPOINTS.DOCUMENTS.DETAIL(d.id), { starred: !d.starred }, { withCredentials: true }); }
+    catch { setDocuments(prev => prev.map(x => (x.id === d.id ? { ...x, starred: d.starred } : x))); }
+  };
+
+  const confirmDelete = async () => {
+    if (!toDelete) return;
+    setDeleting(true);
+    try {
+      await axios.delete(API_ENDPOINTS.DOCUMENTS.DETAIL(toDelete.id), { withCredentials: true });
+      setDocuments(prev => prev.filter(d => d.id !== toDelete.id));
+      setToDelete(null);
+    } catch (e: any) {
+      setError(e?.response?.data?.message || "No se pudo eliminar");
+    } finally { setDeleting(false); }
+  };
+
+  const allTags = useMemo(() => {
+    const m = new Map<string, number>();
+    documents.forEach(d => d.tags.forEach(t => m.set(t, (m.get(t) || 0) + 1)));
+    return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 16);
+  }, [documents]);
+
+  const visible = useMemo(() => documents.filter(d =>
+    (filter === "all" || (filter === "starred" && d.starred) || (filter === "mine" && d.mine) || (filter === "shared" && !d.mine)) &&
+    (!tag || d.tags.includes(tag))
+  ), [documents, filter, tag]);
+
+  const recent = useMemo(() => (filter === "all" && !tag && !q ? documents.slice(0, 4) : []), [documents, filter, tag, q]);
+  const counts = useMemo(() => ({
+    all: documents.length, starred: documents.filter(d => d.starred).length,
+    mine: documents.filter(d => d.mine).length, shared: documents.filter(d => !d.mine).length,
+  }), [documents]);
+  const templates = useMemo(() => DOC_TEMPLATES.map(f => f()), []);
+  const canCreate = canCreateDocuments();
 
   return (
     <PermissionGuard permission="view_documents" fallback={<div className="text-sm text-muted-foreground">Sin acceso.</div>}>
       <div className="space-y-6">
-        <div className="rounded-2xl border border-border/60 bg-background p-5">
-          <div className="flex flex-wrap gap-3 items-center justify-between">
-            <div>
-              <h1 className="text-2xl font-bold">Documents</h1>
-              <p className="text-sm text-muted-foreground">Centro de trabajo documental: crea, busca y mantiene todo actualizado.</p>
-            </div>
-            <Button
-              onClick={createDocument}
-              disabled={creating || !canCreateDocuments()}
-              showBlockedFeedback={!canCreateDocuments()}
-              blockedPermission="create_documents"
-              blockedReason="No tienes permiso para crear documentos."
-              className="rounded-xl"
-            >
-              <Plus className="w-4 h-4 mr-2" />
-              {creating ? "Creating..." : "New document"}
-            </Button>
+        {/* Header */}
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight">Documentos</h1>
+            <p className="text-sm text-muted-foreground mt-0.5">Notas, especificaciones y documentación del equipo, con historial y colaboración en tiempo real.</p>
           </div>
-
-          <div className="mt-4 grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div className="rounded-xl border border-border/50 bg-muted/20 px-4 py-3">
-              <p className="text-[11px] uppercase tracking-wider text-muted-foreground">Total docs</p>
-              <p className="text-xl font-bold">{documents.length}</p>
+          {canCreate && (
+            <div className="flex items-center gap-2">
+              <button onClick={() => importRef.current?.click()} disabled={!!creating}
+                className="h-9 px-3 rounded-lg border border-border/60 text-sm hover:bg-muted inline-flex items-center gap-2 disabled:opacity-50">
+                {creating === "import" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />} Importar
+              </button>
+              <button onClick={() => setTemplatesOpen(true)} className="h-9 px-3 rounded-lg border border-border/60 text-sm hover:bg-muted">Plantillas</button>
+              <button onClick={() => create("blank")} disabled={!!creating}
+                className="h-9 px-3.5 rounded-lg bg-primary text-primary-foreground text-sm font-medium inline-flex items-center gap-2 hover:opacity-90 disabled:opacity-60">
+                {creating === "blank" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Nuevo
+              </button>
             </div>
-            <div className="rounded-xl border border-border/50 bg-muted/20 px-4 py-3">
-              <p className="text-[11px] uppercase tracking-wider text-muted-foreground">Comments</p>
-              <p className="text-xl font-bold">{totalComments}</p>
-            </div>
-            <div className="rounded-xl border border-border/50 bg-muted/20 px-4 py-3">
-              <p className="text-[11px] uppercase tracking-wider text-muted-foreground">Suggestions</p>
-              <p className="text-xl font-bold">{totalSuggestions}</p>
-            </div>
-            <div className="rounded-xl border border-border/50 bg-muted/20 px-4 py-3">
-              <p className="text-[11px] uppercase tracking-wider text-muted-foreground">Last update</p>
-              <p className="text-sm font-semibold truncate">
-                {documents[0]?.updatedAt ? new Date(documents[0].updatedAt).toLocaleString() : "N/A"}
-              </p>
-            </div>
-          </div>
+          )}
+          <input ref={importRef} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" className="hidden"
+            onChange={e => { const f = e.target.files?.[0]; if (f) importFile(f); e.target.value = ""; }} />
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[240px]">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search documents..." className="pl-9 rounded-xl" />
-          </div>
-          <div className="flex items-center gap-2 rounded-xl border border-border/60 bg-background px-2 py-1">
-            <SortAsc className="w-4 h-4 text-muted-foreground" />
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as "recent" | "title" | "activity")}
-              className="bg-transparent text-sm outline-none"
-            >
-              <option value="recent">Most recent</option>
-              <option value="title">Title</option>
-              <option value="activity">Most active</option>
-            </select>
-          </div>
-          <Button variant="outline" className="rounded-xl" onClick={fetchDocuments}>
-            Refresh
-          </Button>
-        </div>
-
-        <div className="text-xs text-muted-foreground">{loading ? "Loading..." : countLabel}</div>
-
-        {sortedDocuments.length === 0 && !loading ? (
-          <div className="rounded-2xl border border-dashed border-border/70 bg-muted/10 p-10 text-center">
-            <FileText className="w-10 h-10 mx-auto text-muted-foreground/50 mb-3" />
-            <p className="font-semibold">No documents yet</p>
-            <p className="text-sm text-muted-foreground mt-1">Crea un documento para empezar tu workspace editorial.</p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-            {sortedDocuments.map((doc) => (
-              <div key={doc.id} className="rounded-xl border border-border/60 bg-card p-4 hover:shadow-sm transition-shadow">
-                <Link href={`/dashboard/documents/${doc.id}`} className="block">
-                  <div className="flex items-start gap-3">
-                    <div className="w-9 h-9 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                      <FileText className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="font-semibold truncate">{doc.title || "Untitled document"}</p>
-                      <p className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5">
-                        <Clock3 className="w-3 h-3" />
-                        Updated {new Date(doc.updatedAt).toLocaleString()}
-                      </p>
-                      <p className="text-xs text-muted-foreground mt-2">
-                        {doc.commentsCount || 0} comments · {doc.suggestionsCount || 0} suggestions
-                      </p>
-                    </div>
-                  </div>
-                </Link>
-                <div className="mt-3 flex justify-end">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="text-rose-500"
-                    onClick={() => {
-                      if (!canDeleteDocuments()) {
-                        showPermissionDenied("No tienes permiso para eliminar documentos.", "delete_documents");
-                        return;
-                      }
-                      removeDocument(doc.id);
-                    }}
-                    disabled={!canDeleteDocuments()}
-                    showBlockedFeedback={!canDeleteDocuments()}
-                    blockedPermission="delete_documents"
-                    blockedReason="No tienes permiso para eliminar documentos."
-                  >
-                    <Trash2 className="w-4 h-4 mr-1" />
-                    Delete
-                  </Button>
+        {/* Template strip */}
+        {canCreate && !q && filter === "all" && !tag && (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            {templates.map(t => (
+              <button key={t.id} onClick={() => create(t.id)} disabled={!!creating}
+                className="group text-left rounded-xl border border-border/60 bg-card px-3 py-2.5 hover:border-primary/40 hover:bg-muted/40 transition disabled:opacity-60">
+                <div className="flex items-center gap-2">
+                  <span className="text-lg leading-none">{creating === t.id ? <Loader2 className="w-4 h-4 animate-spin" /> : t.icon}</span>
+                  <span className="text-sm font-medium truncate">{t.name}</span>
                 </div>
+                <p className="text-[11px] text-muted-foreground mt-1 line-clamp-1">{t.description}</p>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Toolbar */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-muted/60">
+            {([["all", "Todos"], ["starred", "Favoritos"], ["mine", "Míos"], ["shared", "Compartidos"]] as [Filter, string][]).map(([id, label]) => (
+              <button key={id} onClick={() => setFilter(id)}
+                className={cn("h-7 px-2.5 rounded-md text-xs font-medium", filter === id ? "bg-background shadow-sm text-foreground" : "text-muted-foreground hover:text-foreground")}>
+                {label} <span className="text-muted-foreground tabular-nums">{counts[id]}</span>
+              </button>
+            ))}
+          </div>
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar por título o #etiqueta"
+              className="w-full h-9 pl-9 pr-8 rounded-lg border border-border/60 bg-background text-sm outline-none focus:ring-2 focus:ring-primary/25" />
+            {q && <button onClick={() => setQ("")} className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded hover:bg-muted text-muted-foreground" aria-label="Limpiar"><X className="w-3.5 h-3.5" /></button>}
+          </div>
+          <div className="flex items-center gap-0.5 p-0.5 rounded-lg border border-border/60">
+            <button onClick={() => setView("grid")} className={cn("p-1.5 rounded-md", view === "grid" ? "bg-muted" : "text-muted-foreground")} aria-label="Cuadrícula"><LayoutGrid className="w-4 h-4" /></button>
+            <button onClick={() => setView("list")} className={cn("p-1.5 rounded-md", view === "list" ? "bg-muted" : "text-muted-foreground")} aria-label="Lista"><List className="w-4 h-4" /></button>
+          </div>
+        </div>
+        {allTags.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 -mt-3">
+            {allTags.map(([t, n]) => (
+              <button key={t} onClick={() => setTag(tag === t ? null : t)}
+                className={cn("h-6 px-2 rounded-md text-xs", tag === t ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:text-foreground")}>
+                #{t} <span className="opacity-60">{n}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {error && <div className="rounded-lg border border-red-500/30 bg-red-500/5 text-red-600 text-sm px-3 py-2 flex items-center justify-between">{error}<button onClick={() => setError(null)}><X className="w-4 h-4" /></button></div>}
+
+        {/* Recent */}
+        {recent.length > 0 && visible.length > 6 && (
+          <section>
+            <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground mb-2 flex items-center gap-1.5"><Clock3 className="w-3.5 h-3.5" /> Recientes</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              {recent.map(d => (
+                <Link key={d.id} href={`/dashboard/documents/${d.id}`} className="flex items-center gap-2.5 rounded-xl border border-border/60 bg-card px-3 py-2.5 hover:bg-muted/40 transition">
+                  <span className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center text-base shrink-0">{d.icon || <FileText className="w-4 h-4 text-muted-foreground" />}</span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium truncate">{d.title || "Sin título"}</span>
+                    <span className="block text-[11px] text-muted-foreground">{ago(d.updatedAt)}</span>
+                  </span>
+                </Link>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* All */}
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {Array.from({ length: 6 }).map((_, i) => <div key={i} className="h-40 rounded-xl border border-border/60 bg-muted/30 animate-pulse" />)}
+          </div>
+        ) : visible.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-border/70 p-12 text-center">
+            <FileText className="w-10 h-10 mx-auto text-muted-foreground/40 mb-3" />
+            <p className="font-medium">{q || tag || filter !== "all" ? "Nada coincide con este filtro" : "Todavía no hay documentos"}</p>
+            <p className="text-sm text-muted-foreground mt-1">{q || tag || filter !== "all" ? "Prueba con otra búsqueda o quita los filtros." : "Empieza con una plantilla o un documento en blanco."}</p>
+          </div>
+        ) : view === "grid" ? (
+          <section>
+            {recent.length > 0 && visible.length > 6 && <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground mb-2">Todos</h2>}
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              {visible.map(d => {
+                const cover = coverStyle(d.coverUrl);
+                return (
+                  <div key={d.id} className="group relative rounded-xl border border-border/60 bg-card overflow-hidden hover:shadow-md hover:border-border transition">
+                    <Link href={`/dashboard/documents/${d.id}`} className="block">
+                      <div className="h-14 bg-muted/50" style={cover || undefined} />
+                      <div className="px-4 pb-4">
+                        <div className="-mt-5 w-10 h-10 rounded-xl bg-card border border-border/60 flex items-center justify-center text-xl shadow-sm">
+                          {d.icon || <FileText className="w-4 h-4 text-muted-foreground" />}
+                        </div>
+                        <p className="mt-2 font-semibold truncate">{d.title || "Sin título"}</p>
+                        <p className="text-xs text-muted-foreground line-clamp-2 min-h-[2rem] mt-0.5">{d.excerpt || "Documento vacío"}</p>
+                        <div className="mt-3 flex items-center gap-2 text-[11px] text-muted-foreground">
+                          <span>{ago(d.updatedAt)}</span>
+                          {!d.mine && <span className="inline-flex items-center gap-1"><Users className="w-3 h-3" /> {who(d.owner)}</span>}
+                          {d.commentsCount > 0 && <span className="inline-flex items-center gap-1"><MessageSquare className="w-3 h-3" /> {d.commentsCount}</span>}
+                          <span className="ml-auto tabular-nums">{d.words} palabras</span>
+                        </div>
+                        {d.tags.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1">{d.tags.slice(0, 4).map(t => <span key={t} className="px-1.5 py-0.5 rounded bg-muted text-[10px] text-muted-foreground">#{t}</span>)}</div>
+                        )}
+                      </div>
+                    </Link>
+                    <RowActions d={d} onStar={toggleStar} onDelete={setToDelete} canDelete={canDeleteDocuments()} className="absolute top-2 right-2" />
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ) : (
+          <div className="rounded-xl border border-border/60 bg-card divide-y divide-border/60">
+            {visible.map(d => (
+              <div key={d.id} className="group flex items-center gap-3 px-3 py-2 hover:bg-muted/40">
+                <Link href={`/dashboard/documents/${d.id}`} className="flex items-center gap-3 min-w-0 flex-1">
+                  <span className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center text-base shrink-0">{d.icon || <FileText className="w-4 h-4 text-muted-foreground" />}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium truncate">{d.title || "Sin título"}</span>
+                    <span className="block text-xs text-muted-foreground truncate">{d.excerpt || "Documento vacío"}</span>
+                  </span>
+                  <span className="hidden md:flex gap-1">{d.tags.slice(0, 3).map(t => <span key={t} className="px-1.5 py-0.5 rounded bg-muted text-[10px] text-muted-foreground">#{t}</span>)}</span>
+                  <span className="hidden sm:block w-28 text-xs text-muted-foreground truncate">{d.mine ? "Tú" : who(d.owner)}</span>
+                  <span className="w-24 text-xs text-muted-foreground text-right">{ago(d.updatedAt)}</span>
+                </Link>
+                <RowActions d={d} onStar={toggleStar} onDelete={setToDelete} canDelete={canDeleteDocuments()} />
               </div>
             ))}
           </div>
         )}
       </div>
+
+      <Modal isOpen={templatesOpen} onClose={() => setTemplatesOpen(false)} title="Nuevo desde plantilla" width="max-w-2xl">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {templates.map(t => (
+            <button key={t.id} onClick={() => { setTemplatesOpen(false); create(t.id); }} disabled={!!creating}
+              className="flex items-start gap-3 text-left rounded-xl border border-border/60 p-3 hover:border-primary/40 hover:bg-muted/40 transition">
+              <span className="text-2xl leading-none">{t.icon}</span>
+              <span><span className="block text-sm font-medium">{t.name}</span><span className="block text-xs text-muted-foreground mt-0.5">{t.description}</span></span>
+            </button>
+          ))}
+        </div>
+      </Modal>
+
+      <ConfirmModal
+        isOpen={!!toDelete}
+        onClose={() => !deleting && setToDelete(null)}
+        onConfirm={confirmDelete}
+        isLoading={deleting}
+        type="danger"
+        title="¿Eliminar documento?"
+        message={toDelete ? `«${toDelete.title || "Sin título"}» y todo su historial de versiones se eliminarán de forma permanente. No se puede deshacer.` : ""}
+        confirmText="Eliminar"
+      />
     </PermissionGuard>
+  );
+}
+
+function RowActions({ d, onStar, onDelete, canDelete, className }: { d: DocItem; onStar: (d: DocItem) => void; onDelete: (d: DocItem) => void; canDelete: boolean; className?: string }) {
+  return (
+    <div className={cn("flex items-center gap-0.5", className)}>
+      <button onClick={() => onStar(d)} aria-label={d.starred ? "Quitar de favoritos" : "Añadir a favoritos"}
+        className={cn("p-1.5 rounded-md bg-card/80 backdrop-blur hover:bg-muted", d.starred ? "text-amber-500" : "text-muted-foreground opacity-0 group-hover:opacity-100 focus:opacity-100")}>
+        <Star className={cn("w-4 h-4", d.starred && "fill-current")} />
+      </button>
+      {canDelete && d.mine && (
+        <button onClick={() => onDelete(d)} aria-label="Eliminar" className="p-1.5 rounded-md bg-card/80 backdrop-blur hover:bg-muted text-muted-foreground hover:text-red-600 opacity-0 group-hover:opacity-100 focus:opacity-100">
+          <Trash2 className="w-4 h-4" />
+        </button>
+      )}
+    </div>
   );
 }

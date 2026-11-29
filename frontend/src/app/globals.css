@@ -224,3 +224,21 @@
 @media print {
   body { overflow: visible !important; height: auto !important; }
 }
+.shakes-prose h1, .shakes-prose h2, .shakes-prose h3 { scroll-margin-top: 1.5rem; }
+.doc-heading-flash { animation: doc-flash 1.2s ease-out; border-radius: 6px; }
+@keyframes doc-flash { 0% { background: color-mix(in oklab, var(--primary) 18%, transparent); } 100% { background: transparent; } }
+.doc-reading .shakes-prose { font-size: 17.5px; line-height: 1.85; }
+/* Presentation slides */
+.doc-slide { font-size: clamp(18px, 2.2vw, 30px); line-height: 1.5; }
+.doc-slide > * + * { margin-top: .6em; }
+.doc-slide h1 { font-size: 2.4em; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; }
+.doc-slide h2 { font-size: 1.8em; font-weight: 650; letter-spacing: -0.02em; line-height: 1.15; }
+.doc-slide h3 { font-size: 1.25em; font-weight: 600; }
+.doc-slide ul { list-style: disc; padding-left: 1.2em; } .doc-slide ol { list-style: decimal; padding-left: 1.2em; }
+.doc-slide ul[data-type="taskList"] { list-style: none; padding-left: 0; } .doc-slide ul[data-type="taskList"] li { display: flex; gap: .5em; }
+.doc-slide img { max-height: 60vh; border-radius: 12px; margin: 0 auto; }
+.doc-slide pre { background: rgb(255 255 255 / .06); border-radius: 12px; padding: .8em 1em; font-size: .6em; overflow: auto; }
+.doc-slide code { font-size: .85em; } .doc-slide blockquote { border-left: 3px solid rgb(255 255 255 / .3); padding-left: .8em; color: rgb(255 255 255 / .75); }
+.doc-slide table { border-collapse: collapse; font-size: .7em; } .doc-slide th, .doc-slide td { border: 1px solid rgb(255 255 255 / .2); padding: .35em .6em; }
+.doc-slide .shakes-callout { display: flex; gap: .6em; background: rgb(255 255 255 / .06); border-radius: 12px; padding: .7em .9em; }
+.doc-slide mark { background: rgb(250 204 21 / .35); color: inherit; }

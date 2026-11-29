@@ -22,6 +22,25 @@ export async function canReadFile(user: ReqUser, file: FileLike): Promise<boolea
 }
 
 /**
+ * Images the file's owner embedded in one of their own documents (body or cover) can be viewed by
+ * the people that document is shared with. Only images, only documents owned by the file owner
+ * (nobody can unlock someone else's file by referencing it from their own document).
+ */
+export async function canViewViaDocument(user: ReqUser & { permissions?: string[] }, file: FileLike & { mimeType?: string | null }): Promise<boolean> {
+    if (!/^image\//i.test(file.mimeType || '') || !/^[0-9a-f-]{36}$/i.test(file.id)) return false;
+    if (!has(user, 'view_documents')) return false;
+    const needle = `%/api/files/${file.id}/preview%`;
+    const docs = await prisma.$queryRaw<{ content: any }[]>`
+        SELECT content FROM "Document"
+        WHERE "ownerId" = ${file.ownerId} AND (content::text LIKE ${needle} OR "coverUrl" LIKE ${needle})
+        LIMIT 50`;
+    return docs.some(d => {
+        const acl = d.content && Array.isArray(d.content.__acl) ? d.content.__acl : [];
+        return acl.some((a: any) => a?.userId === user.id);
+    });
+}
+
+/**
  * Destructive / organising actions: the owner, or a workspace-level manager
  * (needs both visibility of the whole workspace and the specific permission).
  */

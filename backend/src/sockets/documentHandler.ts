@@ -5,7 +5,8 @@ import { verifyToken } from '../utils/auth';
 type PresenceUser = { socketId: string; userId: string; username: string; displayName?: string; at: number };
 
 const docPresence = new Map<string, Map<string, PresenceUser>>();
-const docState = new Map<string, { title: string; content: any }>();
+// socket.id -> docIds this socket may broadcast edits to (joined with edit rights)
+const editRooms = new Map<string, Set<string>>();
 const level: Record<'read' | 'edit' | 'review' | 'full', number> = { read: 1, edit: 2, review: 3, full: 4 };
 const readAcl = (content: any) => {
   const acl = (content && typeof content === 'object' ? (content as any).__acl : null) || [];
@@ -20,7 +21,7 @@ function readCookieToken(socket: Socket): string | null {
   return decodeURIComponent(entry.slice('token='.length));
 }
 
-async function authorizeDocumentJoin(socket: Socket, docId: string): Promise<{ ok: boolean; user?: any }> {
+async function authorizeDocumentJoin(socket: Socket, docId: string): Promise<{ ok: boolean; user?: any; canEdit?: boolean }> {
   const token = readCookieToken(socket);
   if (!token) return { ok: false };
   const decoded = verifyToken(token);
@@ -51,7 +52,9 @@ async function authorizeDocumentJoin(socket: Socket, docId: string): Promise<{ o
   const canAccessOwnerDoc = dbUser.isAdmin || doc.ownerId === dbUser.id || (aclPermission ? level[aclPermission] >= level.read : false);
 
   if (!canView || !canAccessOwnerDoc) return { ok: false };
-  return { ok: true, user: dbUser };
+  const canEditPerm = dbUser.isAdmin || permissions.includes('edit_documents');
+  const canEditDoc = dbUser.isAdmin || doc.ownerId === dbUser.id || (aclPermission ? level[aclPermission] >= level.edit : false);
+  return { ok: true, user: dbUser, canEdit: canEditPerm && canEditDoc };
 }
 
 export const setupDocumentHandlers = (io: Server) => {
@@ -64,6 +67,10 @@ export const setupDocumentHandlers = (io: Server) => {
         return;
       }
       socket.join(`doc:${docId}`);
+      if (authz.canEdit) {
+        if (!editRooms.has(socket.id)) editRooms.set(socket.id, new Set());
+        editRooms.get(socket.id)!.add(docId);
+      }
 
       const info: PresenceUser = {
         socketId: socket.id,
@@ -77,23 +84,26 @@ export const setupDocumentHandlers = (io: Server) => {
       docPresence.get(docId)!.set(socket.id, info);
       io.to(`doc:${docId}`).emit('doc:presence', Array.from(docPresence.get(docId)!.values()));
 
-      const state = docState.get(docId);
-      if (state) socket.emit('doc:content', state);
     });
 
     socket.on('doc:content', ({ docId, content, title }: { docId: string; content: any; title: string }) => {
-      if (!docId) return;
-      docState.set(docId, { content, title });
-      socket.to(`doc:${docId}`).emit('doc:content', { content, title });
+      // Only relay edits from sockets that joined this room with edit rights. The database is
+      // the source of truth (autosave), so nothing is cached here for late joiners.
+      if (!docId || !editRooms.get(socket.id)?.has(docId)) return;
+      if (typeof title !== 'string' || title.length > 240 || !content || typeof content !== 'object') return;
+      socket.to(`doc:${docId}`).emit('doc:content', { content, title, from: socket.id });
     });
 
     socket.on('doc:leave', ({ docId }: { docId: string }) => {
       if (!docId || !docPresence.has(docId)) return;
       docPresence.get(docId)!.delete(socket.id);
+      editRooms.get(socket.id)?.delete(docId);
+      socket.leave(`doc:${docId}`);
       io.to(`doc:${docId}`).emit('doc:presence', Array.from(docPresence.get(docId)!.values()));
     });
 
     socket.on('disconnect', () => {
+      editRooms.delete(socket.id);
       for (const [docId, users] of docPresence.entries()) {
         if (users.delete(socket.id)) {
           io.to(`doc:${docId}`).emit('doc:presence', Array.from(users.values()));

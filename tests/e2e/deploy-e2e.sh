@@ -81,8 +81,9 @@ check "push triggers a deployment" "$(wait_dep $WH)" "ready"
 echo "== 6. Cleanup"
 for P in $P1 $P2 $P3; do C -o /dev/null -X DELETE $API/api/deploy/projects/$P; done
 sleep 3
-check "no project containers left" "$(docker ps -a --filter label=shakes.role=app -q | wc -l)" "0"
-check "no generated Caddy sites left" "$(ls /etc/caddy/shakes.d/*.caddy 2>/dev/null | wc -l)" "0"
+# Only this run's projects: real user projects may be deployed on the same host
+check "no e2e containers left" "$(docker ps -a --filter label=shakes.role=app --format '{{.Names}}' | grep -c '^shakes-e2e-')" "0"
+check "no e2e Caddy sites left" "$(for P in $P1 $P2 $P3; do ls /etc/caddy/shakes.d/$P-*.caddy 2>/dev/null; done | wc -l)" "0"
 check "hs still OK" "$(curl -s -o /dev/null -w '%{http_code}' --resolve hs.shakes.es:443:127.0.0.1 https://hs.shakes.es/key)" "400"
 check "smr still OK" "$(curl -s -o /dev/null -w '%{http_code}' --resolve smr.shakes.es:443:127.0.0.1 https://smr.shakes.es/)" "200"
 echo "== RESULT: $PASS passed, $FAILN failed"
