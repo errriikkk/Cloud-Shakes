@@ -257,7 +257,7 @@ async function deploy(job) {
             await sandbox({
                 name: `shakes-build-${job.deploymentId.slice(0, 8)}-unzip`, image: IMAGES.tools, network: 'none', binds, workDir: '/work', out,
                 cmd: 'unzip -q source.zip -d src && rm source.zip && cd src && if [ $(ls -A | wc -l) -eq 1 ] && [ -d "$(ls -A)" ]; then d=$(ls -A); mv "$d"/* "$d"/.[!.]* . 2>/dev/null; rmdir "$d"; fi; echo "extracted $(find . -type f | wc -l) files"',
-                memoryMb: 256, cpu: 0.5, timeoutMs: 2 * 60 * 1000,
+                memoryMb: 512, cpu: 1, timeoutMs: 10 * 60 * 1000,
             });
         } else {
             throw new Error('Unknown source type');

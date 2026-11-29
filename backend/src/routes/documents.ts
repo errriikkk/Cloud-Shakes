@@ -17,7 +17,23 @@ const updateSchema = z.object({
   folderId: z.string().uuid().nullable().optional(),
   content: z.any().optional(),
   saveVersion: z.boolean().optional(),
+  icon: z.string().max(16).nullable().optional(),
+  coverUrl: z.string().max(1000).nullable().optional(),
+  description: z.string().max(500).optional(),
+  tags: z.array(z.string().min(1).max(40)).max(20).optional(),
+  starred: z.boolean().optional(),
 });
+
+/**
+ * Server-owned metadata lives in `content.__*` (ACL, comments, suggestions). Clients may
+ * never write it through a content update: incoming `__*` keys are dropped and the stored
+ * ones are carried over. (Previously every autosave wiped sharing/comments, and an editor
+ * could grant themselves full access by sending their own `__acl`.)
+ */
+const META = (c: any) => (c && typeof c === 'object' && !Array.isArray(c) ? Object.fromEntries(Object.entries(c).filter(([k]) => k.startsWith('__'))) : {});
+const BODY = (c: any) => (c && typeof c === 'object' && !Array.isArray(c) ? Object.fromEntries(Object.entries(c).filter(([k]) => !k.startsWith('__'))) : c);
+const mergeContent = (incoming: any, existing: any) => ({ ...BODY(incoming), ...META(existing) });
+const VERSION_EVERY_MS = 10 * 60 * 1000;
 
 const commentSchema = z.object({ text: z.string().min(1).max(5000), parentId: z.string().optional() });
 const suggestionSchema = z.object({
@@ -135,19 +151,31 @@ router.put('/:id', protect, requirePermission('edit_documents'), async (req: Aut
     const existing = await prisma.document.findUnique({ where: { id } });
     if (!existing) return res.status(404).json({ message: 'Document not found' });
     if (!hasDocAccess(req, existing as any, 'edit')) return res.status(403).json({ message: 'Not authorized' });
-    if (payload.saveVersion || payload.title !== undefined || payload.content !== undefined) {
-      await prisma.documentVersion.create({ data: { documentId: existing.id, title: existing.title, content: existing.content as any } });
+    // Snapshot on request, or at most every 10 minutes while editing (not on every keystroke)
+    const changed = payload.content !== undefined || (payload.title !== undefined && payload.title !== existing.title);
+    if (payload.saveVersion || changed) {
+      const last = await prisma.documentVersion.findFirst({ where: { documentId: existing.id }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
+      if (payload.saveVersion || !last || Date.now() - last.createdAt.getTime() > VERSION_EVERY_MS) {
+        await prisma.documentVersion.create({ data: { documentId: existing.id, title: existing.title, content: existing.content as any } });
+      }
     }
     const updated = await prisma.document.update({
       where: { id: existing.id },
       data: {
         title: payload.title,
         folderId: payload.folderId,
-        content: payload.content as any,
+        content: payload.content !== undefined ? (mergeContent(payload.content, existing.content) as any) : undefined,
+        icon: payload.icon,
+        coverUrl: payload.coverUrl,
+        description: payload.description,
+        tags: payload.tags,
+        starred: payload.starred,
         lastModifiedById: req.user.id,
-      },
+      } as any,
     });
-    await createActivity(req.user.id, 'document', 'edit', updated.id, 'document', updated.title);
+    // One activity entry per editing session, not per autosave
+    const recent = Date.now() - existing.updatedAt.getTime() < VERSION_EVERY_MS && existing.lastModifiedById === req.user.id;
+    if (!recent || payload.saveVersion) await createActivity(req.user.id, 'document', 'edit', updated.id, 'document', updated.title);
     res.json(updated);
   } catch (error: any) {
     if (error instanceof z.ZodError) return res.status(400).json({ errors: (error as any).errors });
@@ -194,7 +222,8 @@ router.post('/:id/restore/:versionId', protect, requirePermission('edit_document
     await prisma.documentVersion.create({ data: { documentId: doc.id, title: doc.title, content: doc.content as any } });
     const updated = await prisma.document.update({
       where: { id: doc.id },
-      data: { title: version.title, content: version.content as any, lastModifiedById: req.user.id },
+      // Restore text and title only; current sharing/comments stay as they are
+      data: { title: version.title, content: mergeContent(version.content, doc.content) as any, lastModifiedById: req.user.id },
     });
     await createActivity(req.user.id, 'document', 'restore', updated.id, 'document', updated.title);
     res.json(updated);

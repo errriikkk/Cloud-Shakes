@@ -336,6 +336,25 @@ router.post('/projects/:id/deployments/zip', protect, requireDeploy, async (req:
     req.pipe(bb);
 });
 
+// Large archives: the client uploads the ZIP in parts through /api/files/uploads (purpose "deploy")
+// and then starts the deployment with the returned source id.
+router.post('/projects/:id/deployments/source', protect, requireDeploy, async (req: AuthRequest, res, next) => {
+    try {
+        const { sourceId, environment } = z.object({ sourceId: z.string().uuid(), environment: z.enum(ENVS).default('production') }).parse(req.body);
+        const p = await prisma.project.findUnique({ where: { id: String(req.params.id) } });
+        if (!p) return res.status(404).json({ message: 'Project not found' });
+        try { await minioClient.statObject(BUCKET_NAME, `deploy-sources/${sourceId}.zip`); }
+        catch { return res.status(404).json({ message: 'Uploaded archive not found' }); }
+        if (await prisma.deployment.findUnique({ where: { id: sourceId } })) return res.status(409).json({ message: 'Archive already used' });
+        const dep = await startDeployment(p, environment, { source: 'zip', trigger: 'manual', userId: req.user.id, id: sourceId, commitMessage: 'ZIP upload' });
+        createActivity(req.user.id, 'deploy', 'deploy', p.id, 'project', p.name).catch(() => {});
+        res.status(202).json(dep);
+    } catch (err: any) {
+        if (err instanceof z.ZodError) return res.status(400).json({ message: 'Invalid request' });
+        next(err);
+    }
+});
+
 router.get('/deployments/:id', protect, requireDeploy, async (req: AuthRequest, res, next) => {
     try {
         const d = await prisma.deployment.findUnique({ where: { id: String(req.params.id) } });
@@ -469,5 +488,18 @@ publicDeployRouter.post('/hooks/github/:projectId', express.raw({ type: () => tr
         res.status(500).json({ message: e.message });
     }
 });
+
+/** Removes uploaded deployment archives that were never used (older than 24 h). */
+export async function cleanupDeploySources() {
+    const cutoff = Date.now() - 24 * 3600 * 1000;
+    const stale: string[] = [];
+    await new Promise<void>((resolve, reject) => {
+        const s = minioClient.listObjectsV2(BUCKET_NAME, 'deploy-sources/', true);
+        s.on('data', (o: any) => { if (o.name && o.lastModified && new Date(o.lastModified).getTime() < cutoff) stale.push(o.name); });
+        s.on('error', reject);
+        s.on('end', () => resolve());
+    });
+    if (stale.length) { await minioClient.removeObjects(BUCKET_NAME, stale); console.log(`[DEPLOY] removed ${stale.length} unused source archives`); }
+}
 
 export default router;

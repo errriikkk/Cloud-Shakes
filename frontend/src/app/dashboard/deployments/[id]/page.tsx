@@ -12,6 +12,7 @@ import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import { API, STATUS, isBusy, rel, secs } from "@/lib/deploy";
+import { uploadChunked } from "@/lib/chunkedUpload";
 import { formatSize } from "@/lib/share";
 import { cn } from "@/lib/utils";
 
@@ -41,6 +42,7 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
     const [runtime, setRuntime] = useState<any[]>([]);
     const [logFor, setLogFor] = useState<string | null>(null);
     const [deploying, setDeploying] = useState(false);
+    const [uploadPct, setUploadPct] = useState<number | null>(null);
     const [error, setError] = useState("");
     const zipRef = useRef<HTMLInputElement>(null);
 
@@ -70,13 +72,14 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
     };
 
     const uploadZip = async (file: File) => {
-        setDeploying(true); setError("");
-        const fd = new FormData(); fd.append("file", file);
+        setDeploying(true); setError(""); setUploadPct(0);
         try {
-            const { data } = await axios.post(`${API}/api/deploy/projects/${id}/deployments/zip?environment=production`, fd, { withCredentials: true });
+            // Chunked upload: large archives never hit the proxy's per-request time limit
+            const src = await uploadChunked(file, { purpose: "deploy", onProgress: (l, t) => setUploadPct(t ? Math.round((l / t) * 100) : 100) });
+            const { data } = await axios.post(`${API}/api/deploy/projects/${id}/deployments/source`, { sourceId: src.deploySourceId, environment: "production" }, { withCredentials: true });
             await load(); setTab("deployments"); setLogFor(data.id);
         } catch (e: any) { setError(e.response?.data?.message || "No se pudo subir el archivo"); }
-        finally { setDeploying(false); if (zipRef.current) zipRef.current.value = ""; }
+        finally { setDeploying(false); setUploadPct(null); if (zipRef.current) zipRef.current.value = ""; }
     };
 
     if (!p) return <div className="py-24 flex justify-center">{error ? <p className="text-sm text-red-600">{error}</p> : <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />}</div>;
@@ -106,6 +109,13 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
             </div>
 
             {error && <div className="rounded-lg border border-red-500/30 bg-red-500/5 px-4 py-3 text-sm text-red-700 dark:text-red-400">{error}</div>}
+            {uploadPct !== null && (
+                <div className="rounded-lg border border-border px-4 py-3">
+                    <div className="flex justify-between text-sm"><span>Subiendo archivo…</span><span className="tabular-nums text-muted-foreground">{uploadPct}%</span></div>
+                    <div className="mt-2 h-1.5 rounded-full bg-muted overflow-hidden"><div className="h-full bg-foreground transition-[width] duration-300" style={{ width: `${uploadPct}%` }} /></div>
+                    <p className="mt-2 text-xs text-muted-foreground">Consejo: no incluyas node_modules ni la carpeta de build en el ZIP; el servidor instala y compila por ti.</p>
+                </div>
+            )}
 
             <nav className="flex gap-1 border-b border-border">
                 {(["overview", "deployments", "settings"] as Tab[]).map(t => (

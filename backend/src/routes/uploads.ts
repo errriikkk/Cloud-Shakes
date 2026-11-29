@@ -48,6 +48,9 @@ interface UploadSession {
     folderId: string | null;
     parts: Map<number, string>;
     createdAt: number;
+    /** 'drive' creates a File; 'deploy' stores a deployment source archive (deploy-sources/<id>.zip). */
+    purpose: 'drive' | 'deploy';
+    sourceId?: string;
 }
 
 // Single API instance: sessions live in memory. Abandoned ones are aborted in MinIO.
@@ -93,14 +96,39 @@ const startSchema = z.object({
     size: z.number().int().min(0).max(5 * 1024 ** 4),
     mimeType: z.string().optional(),
     folderId: z.string().uuid().nullable().optional(),
+    purpose: z.enum(['drive', 'deploy']).optional(),
 });
 
-router.post('/uploads', protect, requirePermission('upload_files'), async (req: AuthRequest, res, next) => {
+const MAX_DEPLOY_SOURCE = 1024 ** 3; // 1 GB
+const canDeploy = (u: any) => !!u?.isAdmin || (u?.permissions || []).includes('deploy_apis');
+
+router.post('/uploads', protect, async (req: AuthRequest, res, next) => {
     try {
         const parsed = startSchema.safeParse(req.body);
         if (!parsed.success) return res.status(400).json({ message: 'Invalid upload request' });
         const { name, size, folderId } = parsed.data;
+        const purpose = parsed.data.purpose || 'drive';
         const cleanName = name.replace(/[\u0000-\u001f\u007f/\\]/g, '_').trim() || 'file';
+
+        if (purpose === 'deploy') {
+            if (!canDeploy(req.user)) return res.status(403).json({ message: 'You need the deploy permission' });
+            if (!/\.zip$/i.test(cleanName)) return res.status(400).json({ message: 'Deployment sources must be .zip archives' });
+            if (size > MAX_DEPLOY_SOURCE) return res.status(413).json({ message: 'Archive larger than 1 GB. Exclude node_modules and build output.' });
+            const sourceId = crypto.randomUUID();
+            const partSize = Math.max(DEFAULT_PART, Math.ceil(size / MAX_PARTS / MIN_PART) * MIN_PART);
+            const storedName = `deploy-sources/${sourceId}.zip`;
+            const s3UploadId = await minioClient.initiateNewMultipartUpload(BUCKET_NAME, storedName, { 'Content-Type': 'application/zip' });
+            const session: UploadSession = {
+                id: crypto.randomBytes(16).toString('hex'), userId: req.user.id, s3UploadId, storedName, name: cleanName,
+                mimeType: 'application/zip', size, partSize, totalParts: Math.max(1, Math.ceil(size / partSize)),
+                folderId: null, parts: new Map(), createdAt: Date.now(), purpose, sourceId,
+            };
+            sessions.set(session.id, session);
+            return res.status(201).json({ uploadId: session.id, partSize, totalParts: session.totalParts });
+        }
+        if (!req.user.isAdmin && !(req.user.permissions || []).includes('upload_files')) {
+            return res.status(403).json({ message: 'You do not have permission to upload files' });
+        }
 
         if (!(await canWriteFolder(req.user, folderId))) {
             return res.status(403).json({ message: 'You cannot upload to this folder' });
@@ -130,6 +158,7 @@ router.post('/uploads', protect, requirePermission('upload_files'), async (req: 
             folderId: folderId || null,
             parts: new Map(),
             createdAt: Date.now(),
+            purpose: 'drive',
         };
         sessions.set(session.id, session);
         res.status(201).json({ uploadId: session.id, partSize, totalParts });
@@ -207,6 +236,11 @@ router.post('/uploads/:id/complete', protect, async (req: AuthRequest, res, next
         const etags = [...s.parts.entries()].sort((a, b) => a[0] - b[0]).map(([part, etag]) => ({ part, etag }));
         await minioClient.completeMultipartUpload(BUCKET_NAME, s.storedName, s.s3UploadId, etags);
         const stat = await minioClient.statObject(BUCKET_NAME, s.storedName);
+
+        if (s.purpose === 'deploy') {
+            // Not a Drive file: no quota, no DB row. Consumed (and deleted) by the deployment.
+            return res.json({ deploySourceId: s.sourceId, size: stat.size });
+        }
 
         const { used, limit, settings } = await getQuota(req.user);
         if (limit !== null && used + BigInt(stat.size) > limit) {

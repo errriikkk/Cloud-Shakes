@@ -36,7 +36,7 @@ import uploadRoutes from './routes/uploads';
 import driveRoutes, { purgeExpiredTrash } from './routes/drive';
 import { startBackupScheduler } from './services/backup/engine';
 import systemRoutes from './routes/system';
-import deployRoutes, { publicDeployRouter } from './routes/deploy';
+import deployRoutes, { publicDeployRouter, cleanupDeploySources } from './routes/deploy';
 import shareRoutes from './routes/share';
 import folderRoutes from './routes/folders';
 import linkRoutes from './routes/links';
@@ -554,6 +554,7 @@ const start = async () => {
         // Trash retention: purge expired items hourly (and once shortly after start)
         setTimeout(() => purgeExpiredTrash().catch(e => console.error('[TRASH] purge failed', e)), 60_000);
         setInterval(() => purgeExpiredTrash().catch(e => console.error('[TRASH] purge failed', e)), 3600_000);
+        setInterval(() => cleanupDeploySources().catch(e => console.error('[DEPLOY] source cleanup failed', e?.message)), 3600_000);
         processPendingScans().catch(err => console.error('[Antivirus] Initial scan error:', err));
     });
 

@@ -162,6 +162,11 @@ model Document {
   owner            User              @relation(fields: [ownerId], references: [id])
   folderId         String?
   folder           Folder?           @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  icon             String?
+  coverUrl         String?
+  description      String            @default("")
+  tags             String[]          @default([])
+  starred          Boolean           @default(false)
   lastModifiedById String?
   lastModifiedBy   User?             @relation("DocumentLastModifiedBy", fields: [lastModifiedById], references: [id])
   links            Link[] // Links that share this document

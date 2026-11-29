@@ -195,3 +195,32 @@
 .prose p { @apply mb-4 leading-relaxed; }
 .prose ul { @apply list-disc list-inside mb-4; }
 .prose ol { @apply list-decimal list-inside mb-4; }
+
+/* ---------- Documents editor ---------- */
+.shakes-prose { font-size: 16px; line-height: 1.75; }
+.shakes-prose > * + * { margin-top: 0.6em; }
+.shakes-prose h1 { font-size: 1.9em; font-weight: 650; letter-spacing: -0.02em; margin-top: 1.4em; }
+.shakes-prose h2 { font-size: 1.45em; font-weight: 620; letter-spacing: -0.015em; margin-top: 1.3em; }
+.shakes-prose h3 { font-size: 1.18em; font-weight: 600; margin-top: 1.2em; }
+.shakes-prose p.is-editor-empty:first-child::before,
+.shakes-prose .is-empty::before { content: attr(data-placeholder); color: var(--muted-foreground); opacity: .55; float: left; height: 0; pointer-events: none; }
+.shakes-prose blockquote { border-left: 3px solid var(--border); padding-left: 1em; color: var(--muted-foreground); font-style: normal; }
+.shakes-prose pre { background: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: .9em 1.1em; font-size: .85em; color: var(--foreground); }
+.shakes-prose code { background: var(--muted); border-radius: 5px; padding: .1em .35em; font-size: .88em; }
+.shakes-prose pre code { background: none; padding: 0; }
+.shakes-prose hr { border: 0; border-top: 1px solid var(--border); margin: 2em 0; }
+.shakes-prose ul[data-type="taskList"] { list-style: none; padding-left: .2em; }
+.shakes-prose ul[data-type="taskList"] li { display: flex; gap: .6em; align-items: flex-start; }
+.shakes-prose ul[data-type="taskList"] li > label { margin-top: .35em; }
+.shakes-prose ul[data-type="taskList"] li[data-checked="true"] > div { color: var(--muted-foreground); text-decoration: line-through; }
+.shakes-prose table { border-collapse: collapse; width: 100%; }
+.shakes-prose th, .shakes-prose td { border: 1px solid var(--border); padding: .45em .7em; vertical-align: top; }
+.shakes-prose th { background: var(--muted); font-weight: 600; }
+.shakes-prose mark { background: rgb(250 204 21 / .35); color: inherit; border-radius: 3px; padding: 0 .1em; }
+.shakes-callout { display: flex; gap: .75em; background: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: .8em 1em; }
+.shakes-callout-emoji { font-size: 1.15em; line-height: 1.6; user-select: none; }
+.shakes-callout-body { flex: 1; min-width: 0; }
+.shakes-callout-body > * + * { margin-top: .4em; }
+@media print {
+  body { overflow: visible !important; height: auto !important; }
+}
