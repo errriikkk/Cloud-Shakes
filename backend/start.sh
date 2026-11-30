@@ -27,7 +27,7 @@ while ! try_connect; do
   echo "⏳ PostgreSQL is unavailable - attempt $retries/$MAX_ATTEMPTS..."
   
   if [ "$retries" -ge "$MAX_ATTEMPTS" ]; then
-      echo "❌ Could not connect to PostgreSQL after $MAX_ATTEMPTS attempts."
+      echo "Could not connect to PostgreSQL after $MAX_ATTEMPTS attempts."
       echo "   Check: docker compose ps (postgres running?) and docker compose logs postgres"
       echo "   If postgres is healthy but backend still times out, host firewall may block container-to-container traffic."
       echo "   Compose should set DB_HOST=host.docker.internal to use the host's published port instead."
@@ -37,18 +37,18 @@ while ! try_connect; do
   sleep "$SLEEP_SECS"
 done
 
-echo "✅ PostgreSQL is up - testing DATABASE_URL auth..."
+echo "PostgreSQL is up - testing DATABASE_URL auth..."
 node -e "
   const { Client } = require('pg');
   const c = new Client({ connectionString: process.env.DATABASE_URL });
   c.connect()
-    .then(() => { console.log('✅ DB auth OK'); c.end(); process.exit(0); })
-    .catch(e => { console.error('❌ DB auth FAILED:', e.message); process.exit(1); });
+    .then(() => { console.log('DB auth OK'); c.end(); process.exit(0); })
+    .catch(e => { console.error('DB auth FAILED:', e.message); process.exit(1); });
 " || exit 1
 
-echo "🔧 Executing schema push..."
+echo "Executing schema push..."
 npx prisma db push --accept-data-loss
 
-echo "🚀 Starting backend on port 5000..."
+echo "Starting backend on port 5000..."
 export PORT=5000
 npm start

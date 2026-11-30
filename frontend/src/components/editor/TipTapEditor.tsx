@@ -14,15 +14,38 @@ import TableCell from "@tiptap/extension-table-cell";
 import TableHeader from "@tiptap/extension-table-header";
 import TextAlign from "@tiptap/extension-text-align";
 import Highlight from "@tiptap/extension-highlight";
+import TextStyle from "@tiptap/extension-text-style";
+import Color from "@tiptap/extension-color";
+import Subscript from "@tiptap/extension-subscript";
+import Superscript from "@tiptap/extension-superscript";
+import FontFamily from "@tiptap/extension-font-family";
+import { createPortal } from "react-dom";
 import { useEffect, useCallback, useRef, useState, useMemo } from "react";
 import axios from "axios";
 import {
     Bold, Italic, Underline as UnderlineIcon, Strikethrough, Heading1, Heading2, Heading3, List, ListOrdered,
     CheckSquare, Quote, Code, Link as LinkIcon, Image as ImageIcon, Table as TableIcon, Undo, Redo, Minus,
-    Highlighter, Type, Lightbulb, SquareCode, Loader2,
+    Highlighter, Type, Lightbulb, SquareCode, Loader2, AlignLeft, AlignCenter, AlignRight, AlignJustify,
+    Subscript as SubIcon, Superscript as SupIcon, RemoveFormatting, Palette, Rows3, Columns3, Trash2, Merge, Split,
+    ArrowUpToLine, ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, PanelTop, Info, CheckCircle2, AlertTriangle, OctagonAlert,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { Callout, BlockOps } from "./extensions";
+import { Callout, BlockOps, FontSize, LineHeight, Indent, PageBreak } from "./extensions";
+import { WordRibbon, type FileAction } from "./WordRibbon";
+import type { DocSettings } from "@/lib/sdoc";
+
+const TEXT_COLORS = [
+    { name: "Por defecto", value: "" }, { name: "Gris", value: "#64748b" }, { name: "Rojo", value: "#dc2626" }, { name: "Naranja", value: "#ea580c" },
+    { name: "Ámbar", value: "#ca8a04" }, { name: "Verde", value: "#16a34a" }, { name: "Azul", value: "#2563eb" }, { name: "Violeta", value: "#7c3aed" }, { name: "Rosa", value: "#db2777" },
+];
+const HIGHLIGHTS = [
+    { name: "Sin resaltado", value: "" }, { name: "Amarillo", value: "#fef08a" }, { name: "Verde", value: "#bbf7d0" }, { name: "Azul", value: "#bfdbfe" },
+    { name: "Violeta", value: "#ddd6fe" }, { name: "Rosa", value: "#fbcfe8" }, { name: "Gris", value: "#e2e8f0" },
+];
+const TONES = [
+    { id: "info", label: "Información", icon: Info }, { id: "success", label: "Correcto", icon: CheckCircle2 },
+    { id: "warning", label: "Atención", icon: AlertTriangle }, { id: "danger", label: "Importante", icon: OctagonAlert }, { id: "neutral", label: "Idea", icon: Lightbulb },
+];
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 
@@ -37,6 +60,12 @@ interface TipTapEditorProps {
     externalVersion?: number;
     /** Hide the fixed toolbar (reading mode / distraction free). */
     minimal?: boolean;
+    /** Where to render the Word-style ribbon (a slot above the page); inline when not given. */
+    ribbonTarget?: HTMLElement | null;
+    docSettings?: DocSettings;
+    onDocSettings?: (s: DocSettings) => void;
+    onComments?: () => void;
+    onFile?: (a: FileAction) => void;
 }
 
 /** Only a valid ProseMirror doc is passed to the editor; server metadata (__acl, __comments…) is dropped. */
@@ -57,10 +86,29 @@ function ToolbarButton({ icon: Icon, onClick, label, isActive, disabled }: { ico
     );
 }
 
-export function TipTapEditor({ content, onChange, editable = true, placeholder = "Escribe, o pulsa “/” para insertar un bloque…", onReady, externalVersion, minimal }: TipTapEditorProps) {
+function Swatches({ items, current, kind, onPick }: { items: { name: string; value: string }[]; current: string; kind: "text" | "highlight"; onPick: (v: string) => void }) {
+    return (
+        <div className="absolute top-9 left-0 z-50 w-44 rounded-lg border border-border bg-background shadow-xl p-1.5">
+            <p className="px-1 pb-1 text-[10px] uppercase tracking-wide text-muted-foreground">{kind === "text" ? "Color del texto" : "Resaltado"}</p>
+            <div className="grid grid-cols-5 gap-1">
+                {items.map(c => (
+                    <button key={c.name} type="button" title={c.name} onMouseDown={e => e.preventDefault()} onClick={() => onPick(c.value)}
+                        className={cn("h-7 rounded-md border flex items-center justify-center text-xs font-semibold", current === c.value ? "ring-2 ring-foreground/40" : "border-border")}
+                        style={kind === "text" ? { color: c.value || undefined } : { background: c.value || undefined }}>
+                        {kind === "text" ? "A" : c.value ? "" : <span className="block w-4 h-px bg-muted-foreground rotate-45" />}
+                    </button>
+                ))}
+            </div>
+        </div>
+    );
+}
+
+export function TipTapEditor({ content, onChange, editable = true, placeholder = "Escribe, o pulsa “/” para insertar un bloque…", onReady, externalVersion, minimal, ribbonTarget, docSettings, onDocSettings, onComments, onFile }: TipTapEditorProps) {
+    const [findOpen, setFindOpen] = useState(false);
     const [isMounted, setIsMounted] = useState(false);
     const [slash, setSlash] = useState<{ query: string; from: number; to: number; top: number; left: number } | null>(null);
     const [slashIndex, setSlashIndex] = useState(0);
+    const [palette, setPalette] = useState<"text" | "highlight" | null>(null);
     const [uploading, setUploading] = useState(false);
     const fileRef = useRef<HTMLInputElement>(null);
     const slashRef = useRef<typeof slash>(null);
@@ -141,7 +189,8 @@ export function TipTapEditor({ content, onChange, editable = true, placeholder =
             Table.configure({ resizable: true }),
             TableRow, TableHeader, TableCell,
             TextAlign.configure({ types: ["heading", "paragraph"] }),
-            Highlight,
+            Highlight.configure({ multicolor: true }),
+            TextStyle, Color, Subscript, Superscript, FontFamily.configure({ types: ["textStyle"] }), FontSize, LineHeight, Indent, PageBreak,
             Callout,
             BlockOps,
         ],
@@ -209,28 +258,9 @@ export function TipTapEditor({ content, onChange, editable = true, placeholder =
         <div className="relative">
             <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) uploadImage(f, editor); e.target.value = ""; }} />
 
-            {editable && !minimal && (
-                <div className="sticky top-0 z-10 -mx-1 mb-6 flex flex-wrap items-center gap-0.5 px-1 py-1.5 bg-background/90 backdrop-blur border-b border-border">
-                    <ToolbarButton icon={Undo} label="Deshacer (Ctrl+Z)" onClick={() => editor.chain().focus().undo().run()} disabled={!editor.can().undo()} />
-                    <ToolbarButton icon={Redo} label="Rehacer (Ctrl+Shift+Z)" onClick={() => editor.chain().focus().redo().run()} disabled={!editor.can().redo()} />
-                    <span className="w-px h-5 bg-border mx-1" />
-                    <ToolbarButton icon={Heading1} label="Título 1" isActive={editor.isActive("heading", { level: 1 })} onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()} />
-                    <ToolbarButton icon={Heading2} label="Título 2" isActive={editor.isActive("heading", { level: 2 })} onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()} />
-                    <ToolbarButton icon={Heading3} label="Título 3" isActive={editor.isActive("heading", { level: 3 })} onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()} />
-                    <span className="w-px h-5 bg-border mx-1" />
-                    <ToolbarButton icon={List} label="Lista" isActive={editor.isActive("bulletList")} onClick={() => editor.chain().focus().toggleBulletList().run()} />
-                    <ToolbarButton icon={ListOrdered} label="Lista numerada" isActive={editor.isActive("orderedList")} onClick={() => editor.chain().focus().toggleOrderedList().run()} />
-                    <ToolbarButton icon={CheckSquare} label="Checklist" isActive={editor.isActive("taskList")} onClick={() => editor.chain().focus().toggleTaskList().run()} />
-                    <ToolbarButton icon={Quote} label="Cita" isActive={editor.isActive("blockquote")} onClick={() => editor.chain().focus().toggleBlockquote().run()} />
-                    <ToolbarButton icon={Lightbulb} label="Destacado" isActive={editor.isActive("callout")} onClick={() => (editor.chain().focus() as any).setCallout().run()} />
-                    <ToolbarButton icon={SquareCode} label="Bloque de código" isActive={editor.isActive("codeBlock")} onClick={() => editor.chain().focus().toggleCodeBlock().run()} />
-                    <span className="w-px h-5 bg-border mx-1" />
-                    <ToolbarButton icon={TableIcon} label="Tabla" onClick={() => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()} />
-                    <ToolbarButton icon={uploading ? Loader2 : ImageIcon} label="Imagen" onClick={() => fileRef.current?.click()} disabled={uploading} />
-                    <ToolbarButton icon={Minus} label="Separador" onClick={() => editor.chain().focus().setHorizontalRule().run()} />
-                    <span className="ml-auto hidden md:inline text-[11px] text-muted-foreground pr-1">“/” bloques · Alt+↑↓ mover · Ctrl+D duplicar</span>
-                </div>
-            )}
+            {!minimal && (ribbonTarget
+                ? createPortal(<WordRibbon editor={editor} settings={docSettings || {}} onSettings={onDocSettings} onImage={() => fileRef.current?.click()} uploading={uploading} onLink={setLink} onComments={onComments} findOpen={findOpen} setFindOpen={setFindOpen} onFile={onFile} />, ribbonTarget)
+                : <div className="sticky top-0 z-10 -mx-1 mb-6"><WordRibbon editor={editor} settings={docSettings || {}} onSettings={onDocSettings} onImage={() => fileRef.current?.click()} uploading={uploading} onLink={setLink} onComments={onComments} findOpen={findOpen} setFindOpen={setFindOpen} onFile={onFile} /></div>)}
 
             {editable && (
                 <BubbleMenu editor={editor} tippyOptions={{ duration: 120, placement: "top" }} shouldShow={({ editor: e, from, to }) => from !== to && !e.isActive("codeBlock") && !e.isActive("image")}>
@@ -240,10 +270,60 @@ export function TipTapEditor({ content, onChange, editable = true, placeholder =
                         <ToolbarButton icon={UnderlineIcon} label="Subrayado (Ctrl+U)" isActive={editor.isActive("underline")} onClick={() => editor.chain().focus().toggleUnderline().run()} />
                         <ToolbarButton icon={Strikethrough} label="Tachado" isActive={editor.isActive("strike")} onClick={() => editor.chain().focus().toggleStrike().run()} />
                         <ToolbarButton icon={Code} label="Código" isActive={editor.isActive("code")} onClick={() => editor.chain().focus().toggleCode().run()} />
-                        <ToolbarButton icon={Highlighter} label="Resaltar" isActive={editor.isActive("highlight")} onClick={() => editor.chain().focus().toggleHighlight().run()} />
+                        <ToolbarButton icon={SubIcon} label="Subíndice" isActive={editor.isActive("subscript")} onClick={() => editor.chain().focus().toggleSubscript().run()} />
+                        <ToolbarButton icon={SupIcon} label="Superíndice" isActive={editor.isActive("superscript")} onClick={() => editor.chain().focus().toggleSuperscript().run()} />
+                        <span className="w-px h-5 bg-border mx-0.5" />
+                        <div className="relative">
+                            <ToolbarButton icon={Palette} label="Color del texto" isActive={palette === "text" || !!editor.getAttributes("textStyle").color} onClick={() => setPalette(v => (v === "text" ? null : "text"))} />
+                            {palette === "text" && <Swatches items={TEXT_COLORS} current={editor.getAttributes("textStyle").color || ""} kind="text"
+                                onPick={v => { (v ? editor.chain().focus().setColor(v) : editor.chain().focus().unsetColor()).run(); setPalette(null); }} />}
+                        </div>
+                        <div className="relative">
+                            <ToolbarButton icon={Highlighter} label="Resaltar" isActive={palette === "highlight" || editor.isActive("highlight")} onClick={() => setPalette(v => (v === "highlight" ? null : "highlight"))} />
+                            {palette === "highlight" && <Swatches items={HIGHLIGHTS} current={editor.getAttributes("highlight").color || ""} kind="highlight"
+                                onPick={v => { (v ? editor.chain().focus().setHighlight({ color: v }) : editor.chain().focus().unsetHighlight()).run(); setPalette(null); }} />}
+                        </div>
+                        <span className="w-px h-5 bg-border mx-0.5" />
+                        <ToolbarButton icon={AlignLeft} label="Alinear a la izquierda" isActive={editor.isActive({ textAlign: "left" })} onClick={() => editor.chain().focus().setTextAlign("left").run()} />
+                        <ToolbarButton icon={AlignCenter} label="Centrar" isActive={editor.isActive({ textAlign: "center" })} onClick={() => editor.chain().focus().setTextAlign("center").run()} />
+                        <ToolbarButton icon={AlignRight} label="Alinear a la derecha" isActive={editor.isActive({ textAlign: "right" })} onClick={() => editor.chain().focus().setTextAlign("right").run()} />
+                        <ToolbarButton icon={AlignJustify} label="Justificar" isActive={editor.isActive({ textAlign: "justify" })} onClick={() => editor.chain().focus().setTextAlign("justify").run()} />
                         <span className="w-px h-5 bg-border mx-0.5" />
                         <ToolbarButton icon={LinkIcon} label="Enlace (Ctrl+K)" isActive={editor.isActive("link")} onClick={setLink} />
                         <ToolbarButton icon={Heading2} label="Convertir en título" isActive={editor.isActive("heading", { level: 2 })} onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()} />
+                        <ToolbarButton icon={RemoveFormatting} label="Quitar formato" onClick={() => editor.chain().focus().unsetAllMarks().clearNodes().run()} />
+                    </div>
+                </BubbleMenu>
+            )}
+
+            {editable && (
+                <BubbleMenu editor={editor} pluginKey="tableMenu" tippyOptions={{ duration: 120, placement: "top-start" }} shouldShow={({ editor: e, from, to }) => from === to && e.isActive("table")}>
+                    <div className="flex items-center gap-0.5 rounded-lg border border-border bg-background shadow-lg p-1">
+                        <ToolbarButton icon={ArrowUpToLine} label="Fila encima" onClick={() => editor.chain().focus().addRowBefore().run()} />
+                        <ToolbarButton icon={ArrowDownToLine} label="Fila debajo" onClick={() => editor.chain().focus().addRowAfter().run()} />
+                        <ToolbarButton icon={Rows3} label="Eliminar fila" onClick={() => editor.chain().focus().deleteRow().run()} />
+                        <span className="w-px h-5 bg-border mx-0.5" />
+                        <ToolbarButton icon={ArrowLeftToLine} label="Columna a la izquierda" onClick={() => editor.chain().focus().addColumnBefore().run()} />
+                        <ToolbarButton icon={ArrowRightToLine} label="Columna a la derecha" onClick={() => editor.chain().focus().addColumnAfter().run()} />
+                        <ToolbarButton icon={Columns3} label="Eliminar columna" onClick={() => editor.chain().focus().deleteColumn().run()} />
+                        <span className="w-px h-5 bg-border mx-0.5" />
+                        <ToolbarButton icon={PanelTop} label="Fila de cabecera" onClick={() => editor.chain().focus().toggleHeaderRow().run()} />
+                        <ToolbarButton icon={Merge} label="Combinar celdas" disabled={!editor.can().mergeCells()} onClick={() => editor.chain().focus().mergeCells().run()} />
+                        <ToolbarButton icon={Split} label="Dividir celda" disabled={!editor.can().splitCell()} onClick={() => editor.chain().focus().splitCell().run()} />
+                        <span className="w-px h-5 bg-border mx-0.5" />
+                        <ToolbarButton icon={Trash2} label="Eliminar tabla" onClick={() => editor.chain().focus().deleteTable().run()} />
+                    </div>
+                </BubbleMenu>
+            )}
+
+            {editable && (
+                <BubbleMenu editor={editor} pluginKey="calloutMenu" tippyOptions={{ duration: 120, placement: "top-start" }} shouldShow={({ editor: e, from, to }) => from === to && e.isActive("callout")}>
+                    <div className="flex items-center gap-0.5 rounded-lg border border-border bg-background shadow-lg p-1">
+                        {TONES.map(t => (
+                            <ToolbarButton key={t.id} icon={t.icon} label={t.label} isActive={editor.isActive("callout", { tone: t.id })} onClick={() => (editor.chain().focus() as any).setCalloutTone(t.id).run()} />
+                        ))}
+                        <span className="w-px h-5 bg-border mx-0.5" />
+                        <ToolbarButton icon={Trash2} label="Quitar destacado" onClick={() => editor.chain().focus().lift("callout").run()} />
                     </div>
                 </BubbleMenu>
             )}

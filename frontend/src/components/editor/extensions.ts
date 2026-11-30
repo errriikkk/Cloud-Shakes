@@ -1,6 +1,7 @@
 import { Extension, Node, mergeAttributes } from "@tiptap/core";
 
-/** Callout: highlighted note block with an emoji and a tone. */
+/** Callout: highlighted note block with a tone (info, success, warning, danger, neutral). The icon is drawn by CSS. */
+export const CALLOUT_TONES = ["info", "success", "warning", "danger", "neutral"] as const;
 export const Callout = Node.create({
     name: "callout",
     group: "block",
@@ -8,19 +9,23 @@ export const Callout = Node.create({
     defining: true,
     addAttributes() {
         return {
-            emoji: { default: "💡", parseHTML: el => el.getAttribute("data-emoji") || "💡", renderHTML: a => ({ "data-emoji": a.emoji }) },
-            tone: { default: "neutral", parseHTML: el => el.getAttribute("data-tone") || "neutral", renderHTML: a => ({ "data-tone": a.tone }) },
+            tone: {
+                default: "info",
+                parseHTML: el => { const t = el.getAttribute("data-tone") || "info"; return (CALLOUT_TONES as readonly string[]).includes(t) ? t : "info"; },
+                renderHTML: a => ({ "data-tone": a.tone === "neutral" && !a.tone ? "info" : a.tone }),
+            },
         };
     },
     parseHTML() { return [{ tag: 'div[data-type="callout"]' }]; },
-    renderHTML({ HTMLAttributes, node }) {
+    renderHTML({ HTMLAttributes }) {
         return ["div", mergeAttributes(HTMLAttributes, { "data-type": "callout", class: "shakes-callout" }),
-            ["span", { class: "shakes-callout-emoji", contenteditable: "false" }, node.attrs.emoji],
+            ["span", { class: "shakes-callout-icon", contenteditable: "false", "aria-hidden": "true" }],
             ["div", { class: "shakes-callout-body" }, 0]];
     },
     addCommands() {
         return {
-            setCallout: (attrs?: { emoji?: string; tone?: string }) => ({ commands }: any) => commands.wrapIn(this.name, attrs),
+            setCallout: (attrs?: { tone?: string }) => ({ commands }: any) => commands.wrapIn(this.name, attrs),
+            setCalloutTone: (tone: string) => ({ commands }: any) => commands.updateAttributes(this.name, { tone }),
         } as any;
     },
 });
@@ -74,4 +79,102 @@ export const BlockOps = Extension.create({
             },
         };
     },
+});
+
+/** Font size on text (textStyle mark), e.g. "12pt". */
+export const FontSize = Extension.create({
+    name: "fontSize",
+    addGlobalAttributes() {
+        return [{
+            types: ["textStyle"],
+            attributes: {
+                fontSize: {
+                    default: null,
+                    parseHTML: el => (el as HTMLElement).style.fontSize || null,
+                    renderHTML: a => (a.fontSize ? { style: `font-size: ${a.fontSize}` } : {}),
+                },
+            },
+        }];
+    },
+    addCommands() {
+        return {
+            setFontSize: (size: string) => ({ chain }: any) => chain().setMark("textStyle", { fontSize: size }).run(),
+            unsetFontSize: () => ({ chain }: any) => chain().setMark("textStyle", { fontSize: null }).removeEmptyTextStyle().run(),
+        } as any;
+    },
+});
+
+/** Paragraph line spacing (1, 1.15, 1.5, 2…). */
+export const LineHeight = Extension.create({
+    name: "lineHeight",
+    addGlobalAttributes() {
+        return [{
+            types: ["paragraph", "heading"],
+            attributes: {
+                lineHeight: {
+                    default: null,
+                    parseHTML: el => (el as HTMLElement).style.lineHeight || null,
+                    renderHTML: a => (a.lineHeight ? { style: `line-height: ${a.lineHeight}` } : {}),
+                },
+            },
+        }];
+    },
+    addCommands() {
+        return {
+            setLineHeight: (v: string | null) => ({ chain }: any) => chain().updateAttributes("paragraph", { lineHeight: v }).updateAttributes("heading", { lineHeight: v }).run(),
+        } as any;
+    },
+});
+
+/** Paragraph indentation (Tab / Shift+Tab outside lists and tables). */
+export const Indent = Extension.create({
+    name: "indent",
+    priority: 50, // tables and lists handle Tab first
+    addGlobalAttributes() {
+        return [{
+            types: ["paragraph", "heading"],
+            attributes: {
+                indent: {
+                    default: 0,
+                    parseHTML: el => parseInt((el as HTMLElement).getAttribute("data-indent") || "0", 10) || 0,
+                    renderHTML: a => (a.indent ? { "data-indent": a.indent, style: `margin-left: ${a.indent * 2}em` } : {}),
+                },
+            },
+        }];
+    },
+    addCommands() {
+        const step = (delta: number) => ({ tr, state }: any) => {
+            const { from, to } = state.selection;
+            let changed = false;
+            state.doc.nodesBetween(from, to, (node: any, pos: number) => {
+                if (node.type.name !== "paragraph" && node.type.name !== "heading") return;
+                const cur = node.attrs.indent || 0;
+                const next = Math.max(0, Math.min(8, cur + delta));
+                if (next !== cur) { tr.setNodeMarkup(pos, undefined, { ...node.attrs, indent: next }); changed = true; }
+            });
+            return changed;
+        };
+        return { indent: () => step(1), outdent: () => step(-1) } as any;
+    },
+    addKeyboardShortcuts() {
+        const item = () => (this.editor.isActive("taskItem") ? "taskItem" : this.editor.isActive("listItem") ? "listItem" : null);
+        return {
+            Tab: () => { const it = item(); return it ? this.editor.commands.sinkListItem(it) : (this.editor.commands as any).indent(); },
+            "Shift-Tab": () => { const it = item(); return it ? this.editor.commands.liftListItem(it) : (this.editor.commands as any).outdent(); },
+        };
+    },
+});
+
+/** Manual page break (Ctrl+Enter). Printed as a real page break. */
+export const PageBreak = Node.create({
+    name: "pageBreak",
+    group: "block",
+    atom: true,
+    selectable: true,
+    parseHTML() { return [{ tag: 'div[data-type="page-break"]' }]; },
+    renderHTML() { return ["div", { "data-type": "page-break", class: "shakes-page-break" }]; },
+    addCommands() {
+        return { setPageBreak: () => ({ commands }: any) => commands.insertContent([{ type: this.name }, { type: "paragraph" }]) } as any;
+    },
+    addKeyboardShortcuts() { return { "Mod-Enter": () => (this.editor.commands as any).setPageBreak() }; },
 });

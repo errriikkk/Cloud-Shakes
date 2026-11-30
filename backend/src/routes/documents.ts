@@ -3,27 +3,51 @@ import { z } from 'zod';
 import prisma from '../config/db';
 import { protect, requirePermission, AuthRequest } from '../middleware/authMiddleware';
 import { createActivity } from './activity';
+import { canWriteFolder } from '../utils/fileAccess';
 
 const router = express.Router();
+
+const settingsSchema = z.object({
+  font: z.enum(['sans', 'serif', 'mono']),
+  size: z.enum(['sm', 'md', 'lg']),
+  width: z.enum(['normal', 'wide', 'full']),
+  locked: z.boolean(),
+  coverY: z.number().min(0).max(100),
+  view: z.enum(['page', 'web']),
+  pageSize: z.enum(['a4', 'letter']),
+  orientation: z.enum(['portrait', 'landscape']),
+  margins: z.enum(['normal', 'narrow', 'moderate', 'wide']),
+  zoom: z.number().min(25).max(300),
+}).partial();
 
 const createSchema = z.object({
   title: z.string().min(1).max(240).optional(),
   folderId: z.string().uuid().nullable().optional(),
   content: z.any().optional(),
-  icon: z.string().max(16).nullable().optional(),
+  icon: z.string().max(40).nullable().optional(),
+  coverUrl: z.string().max(1000).nullable().optional(),
   tags: z.array(z.string().min(1).max(40)).max(20).optional(),
+  settings: settingsSchema.optional(),
 });
+
+/** A document may only be placed in a Drive folder the user can write to (and that is not in the trash). */
+async function folderOk(user: any, folderId: string | null | undefined) {
+  if (!folderId) return true;
+  const f = await prisma.folder.findUnique({ where: { id: folderId } });
+  return !!f && (await canWriteFolder(user, folderId));
+}
 
 const updateSchema = z.object({
   title: z.string().min(1).max(240).optional(),
   folderId: z.string().uuid().nullable().optional(),
   content: z.any().optional(),
   saveVersion: z.boolean().optional(),
-  icon: z.string().max(16).nullable().optional(),
+  icon: z.string().max(40).nullable().optional(),
   coverUrl: z.string().max(1000).nullable().optional(),
   description: z.string().max(500).optional(),
   tags: z.array(z.string().min(1).max(40)).max(20).optional(),
   starred: z.boolean().optional(),
+  settings: settingsSchema.optional(),
 });
 
 /**
@@ -125,9 +149,9 @@ router.get('/', protect, requirePermission('view_documents'), async (req: AuthRe
       const suggestions = Array.isArray(c.__suggestions) ? c.__suggestions : [];
       const text = plainText(c);
       return {
-        id: d.id, title: d.title, icon: d.icon ?? null, coverUrl: d.coverUrl ?? null, tags: d.tags || [], starred: !!d.starred,
+        id: d.id, title: d.title, icon: d.icon ?? null, coverUrl: d.coverUrl ?? null, settings: d.settings ?? {}, tags: d.tags || [], starred: !!d.starred,
         createdAt: d.createdAt, updatedAt: d.updatedAt, owner: d.owner, lastModifiedBy: d.lastModifiedBy, folder: d.folder,
-        mine: d.ownerId === req.user.id,
+        mine: d.ownerId === req.user.id, folderId: d.folderId ?? null,
         commentsCount: comments.filter((x: any) => !x?.resolved).length,
         suggestionsCount: suggestions.filter((x: any) => !x?.status || x.status === 'pending').length,
         excerpt: text.slice(0, 180),
@@ -142,7 +166,8 @@ router.get('/', protect, requirePermission('view_documents'), async (req: AuthRe
 
 router.post('/', protect, requirePermission('create_documents'), async (req: AuthRequest, res, next) => {
   try {
-    const { title, folderId, content, icon, tags } = createSchema.parse(req.body);
+    const { title, folderId, content, icon, tags, coverUrl, settings } = createSchema.parse(req.body);
+    if (!(await folderOk(req.user, folderId))) return res.status(403).json({ message: 'You cannot save documents in that folder' });
     const doc = await prisma.document.create({
       data: {
         title: title || 'Untitled document',
@@ -150,7 +175,9 @@ router.post('/', protect, requirePermission('create_documents'), async (req: Aut
         // Templates send a body; server metadata (__acl…) is never taken from the client
         content: { ...(content && typeof content === 'object' && !Array.isArray(content) ? BODY(content) : { type: 'doc', content: [{ type: 'paragraph' }] }), __comments: [], __suggestions: [] },
         icon: icon ?? null,
+        coverUrl: coverUrl ?? null,
         tags: tags ?? [],
+        settings: (settings ?? {}) as any,
         ownerId: req.user.id,
         lastModifiedById: req.user.id,
       } as any,
@@ -159,6 +186,56 @@ router.post('/', protect, requirePermission('create_documents'), async (req: Aut
     res.status(201).json(doc);
   } catch (error: any) {
     if (error instanceof z.ZodError) return res.status(400).json({ errors: (error as any).errors });
+    next(error);
+  }
+});
+
+// Duplicate: copies the body and appearance (not sharing, comments or history)
+router.post('/:id/duplicate', protect, requirePermission('create_documents'), async (req: AuthRequest, res, next) => {
+  try {
+    const src = await prisma.document.findUnique({ where: { id: String(req.params.id) } });
+    if (!src) return res.status(404).json({ message: 'Document not found' });
+    if (!canAccess(req, src as any)) return res.status(403).json({ message: 'Not authorized' });
+    const folderId = src.folderId && (await folderOk(req.user, src.folderId)) ? src.folderId : null;
+    const doc = await prisma.document.create({
+      data: {
+        title: `${src.title} (copia)`.slice(0, 240), folderId, ownerId: req.user.id, lastModifiedById: req.user.id,
+        content: { ...BODY(src.content), __comments: [], __suggestions: [] } as any,
+        icon: src.icon, coverUrl: src.coverUrl, tags: src.tags, settings: ((src as any).settings || {}) as any,
+      } as any,
+    });
+    await createActivity(req.user.id, 'document', 'create', doc.id, 'document', doc.title);
+    res.status(201).json(doc);
+  } catch (err) { next(err); }
+});
+
+// Import a SHAKES document file (.sdoc, see docs): {format:"shakes-doc", version:1, title, content, ...}
+const sdocSchema = z.object({
+  format: z.literal('shakes-doc'),
+  version: z.literal(1),
+  title: z.string().min(1).max(240),
+  icon: z.string().max(40).nullable().optional(),
+  coverUrl: z.string().max(1000).nullable().optional(),
+  tags: z.array(z.string().min(1).max(40)).max(20).optional(),
+  settings: settingsSchema.optional(),
+  content: z.object({ type: z.literal('doc'), content: z.array(z.any()).optional() }).passthrough(),
+});
+router.post('/import', protect, requirePermission('create_documents'), express.json({ limit: '10mb' }), async (req: AuthRequest, res, next) => {
+  try {
+    const { sdoc, folderId } = z.object({ sdoc: sdocSchema, folderId: z.string().uuid().nullable().optional() }).parse(req.body);
+    if (!(await folderOk(req.user, folderId))) return res.status(403).json({ message: 'You cannot save documents in that folder' });
+    const cover = sdoc.coverUrl && /^(gradient:\d+|cover:[a-z]+|https?:\/\/)/.test(sdoc.coverUrl) ? sdoc.coverUrl : null;
+    const doc = await prisma.document.create({
+      data: {
+        title: sdoc.title, folderId: folderId ?? null, ownerId: req.user.id, lastModifiedById: req.user.id,
+        content: { ...BODY(sdoc.content), __comments: [], __suggestions: [] } as any,
+        icon: sdoc.icon ?? null, coverUrl: cover, tags: sdoc.tags ?? [], settings: (sdoc.settings ?? {}) as any,
+      } as any,
+    });
+    await createActivity(req.user.id, 'document', 'create', doc.id, 'document', doc.title);
+    res.status(201).json(doc);
+  } catch (error: any) {
+    if (error instanceof z.ZodError) return res.status(400).json({ message: 'Not a valid SHAKES document (.sdoc)' });
     next(error);
   }
 });
@@ -182,6 +259,9 @@ router.put('/:id', protect, requirePermission('edit_documents'), async (req: Aut
     const existing = await prisma.document.findUnique({ where: { id } });
     if (!existing) return res.status(404).json({ message: 'Document not found' });
     if (!hasDocAccess(req, existing as any, 'edit')) return res.status(403).json({ message: 'Not authorized' });
+    if (payload.folderId !== undefined && payload.folderId !== existing.folderId && !(await folderOk(req.user, payload.folderId))) {
+      return res.status(403).json({ message: 'You cannot move the document to that folder' });
+    }
     // Snapshot on request, or at most every 10 minutes while editing (not on every keystroke)
     const changed = payload.content !== undefined || (payload.title !== undefined && payload.title !== existing.title);
     if (changed && !payload.saveVersion) {
@@ -202,6 +282,7 @@ router.put('/:id', protect, requirePermission('edit_documents'), async (req: Aut
         description: payload.description,
         tags: payload.tags,
         starred: payload.starred,
+        settings: payload.settings ? ({ ...((existing as any).settings || {}), ...payload.settings } as any) : undefined,
         lastModifiedById: req.user.id,
       } as any,
     });

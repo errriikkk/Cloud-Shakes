@@ -21,7 +21,9 @@ const CADDY_DIR = process.env.CADDY_SITES_DIR || '/caddy-sites';             // 
 const CALLBACK = process.env.BACKEND_CALLBACK_URL || 'http://backend:5000/api/deploy/internal/events';
 const SOURCE_URL = process.env.BACKEND_SOURCE_URL || 'http://backend:5000/api/deploy/internal/source';
 const BUILD_NET = { name: 'shakes-build', subnet: '172.30.0.0/24' };
-const RUN_NET = { name: 'shakes-run', subnet: '172.30.1.0/24' };
+// Containers get addresses from .128/25 only, so the deployer's fixed .2 can never be taken by an app
+// (otherwise, after a reboot, an app could grab it and the deployer would fail to start).
+const RUN_NET = { name: 'shakes-run', subnet: '172.30.1.0/24', ipRange: '172.30.1.128/25' };
 const PORT_RANGE = [21000, 21999];
 const KEEP_BUILDS = 5;
 const BUILD_TIMEOUT_MS = 15 * 60 * 1000;
@@ -45,6 +47,9 @@ const envTag = env => (env === 'production' ? 'prod' : 'prev');
 const projNetName = (pid, env) => `shakes-p-${short(pid)}-${envTag(env)}`;
 const volName = (pid, env, what) => `shakes-${short(pid)}-${envTag(env)}-${what}`;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Site plugins: an edge proxy owns the app's network namespace and injects this exact tag into HTML.
+const EDGE_SOURCE = fs.readFileSync(path.join(__dirname, 'edge.js'), 'utf8');
+const injectOk = s => s === undefined || s === null || (typeof s === 'string' && /^<script defer src="https:\/\/[a-z0-9.-]+\/api\/deploy\/p\/[0-9a-f-]{36}\.js"><\/script>$/.test(s));
 
 if (!TOKEN || TOKEN.length < 32) { console.error('DEPLOYER_TOKEN missing or too short'); process.exit(1); }
 
@@ -138,9 +143,9 @@ function writeCaddy(projectId, environment, hostnames, hostPort) {
     fs.renameSync(`${file}.tmp`, file); // the host's path watcher validates and reloads Caddy
 }
 
-async function healthCheck(containerId, appPort, out, checkPath = '/', timeoutMs = 90000) {
+async function healthCheck(containerId, appPort, out, checkPath = '/', timeoutMs = 90000, netContainerId = containerId) {
     if (!healthPathOk(checkPath)) checkPath = '/';
-    const info = await docker.inspect(containerId);
+    const info = await docker.inspect(netContainerId);
     const ip = info.NetworkSettings.Networks[RUN_NET.name]?.IPAddress;
     if (!ip) throw new Error('Container has no address on the runtime network');
     const deadline = Date.now() + timeoutMs;
@@ -153,7 +158,7 @@ async function healthCheck(containerId, appPort, out, checkPath = '/', timeoutMs
             req.on('error', e => { last = e.code || e.message; resolve(0); });
             req.on('timeout', () => { req.destroy(); resolve(0); });
         });
-        if (status && status < 500) { out.line(`✓ Health check passed (GET ${checkPath} → HTTP ${status})`); return; }
+        if (status && status < 500) { out.line(`[ok] Health check passed (GET ${checkPath} → HTTP ${status})`); return; }
         if (status) last = `HTTP ${status}`;
         await new Promise(r => setTimeout(r, 1500));
     }
@@ -213,7 +218,7 @@ async function waitService(id, s, out, timeoutMs = 120000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         const r = await docker.exec(id, cmd, { timeoutMs: 10000 }).catch(() => null);
-        if (r && r.exitCode === 0 && (s.kind !== 'redis' || /PONG/.test(r.stdout))) { out?.line(`✓ ${s.kind} ready`); return; }
+        if (r && r.exitCode === 0 && (s.kind !== 'redis' || /PONG/.test(r.stdout))) { out?.line(`[ok] ${s.kind} ready`); return; }
         const st = (await docker.inspect(id).catch(() => null))?.State;
         if (st && !st.Running && !st.Restarting) throw new Error(`${s.kind} exited (code ${st.ExitCode}); see its logs in Services`);
         await sleep(1500);
@@ -251,7 +256,7 @@ async function ensureServices(p, env, services, out) {
             });
             await docker.start(created.Id);
             c = { Id: created.Id };
-            out?.line(`▶ Created ${s.kind} (private network, persistent volume ${vol})`);
+            out?.line(`==> Created ${s.kind} (private network, persistent volume ${vol})`);
         }
         await waitService(c.Id, s, out);
     }
@@ -350,21 +355,64 @@ async function startRuntime(job, srcDir, out, opts = {}) {
             },
         };
     }
-    const c = await docker.create(name, { ...spec, Labels: labels });
-    // Private network with the project's services (reachable as "postgres" / "redis")
-    if (server && opts.svcNet) await docker.connect(opts.svcNet, c.Id, ['app']);
-    await docker.start(c.Id);
-    out.line(`Started ${name} on 127.0.0.1:${hostPort} (${server ? runtimeImage(p) : IMAGES.static})`);
-    return { containerId: c.Id, hostPort, appPort: server ? p.appPort : 8080 };
+    const innerPort = server ? p.appPort : 8080;
+    let edgeId = null;
+    if (job.inject) {
+        // The edge owns the network namespace (ports, runtime + service networks); the app joins it.
+        const edgePort = innerPort === 18899 ? 18898 : 18899;
+        const cfgDir = path.join(WORK, job.deploymentId);
+        fs.mkdirSync(cfgDir, { recursive: true });
+        const edgeFile = path.join(cfgDir, 'edge.js');
+        fs.writeFileSync(edgeFile, EDGE_SOURCE);
+        await docker.ensureImage(IMAGES.node);
+        const edge = await docker.create(`${name}-edge`, {
+            Image: IMAGES.node, User: UID, Cmd: ['node', '/edge/edge.js'],
+            Env: [`UPSTREAM_PORT=${innerPort}`, `LISTEN_PORT=${edgePort}`, `INJECT_SNIPPET=${job.inject}`],
+            Labels: { 'shakes.managed': 'true', 'shakes.role': 'edge', 'shakes.project': p.id, 'shakes.env': job.environment, 'shakes.deployment': job.deploymentId },
+            ExposedPorts: { [`${edgePort}/tcp`]: {} },
+            HostConfig: {
+                ...hardening(96, 0.25), PidsLimit: 64, ReadonlyRootfs: true, Tmpfs: { '/tmp': 'rw,size=8m' },
+                Binds: [`${edgeFile}:/edge/edge.js:ro`], NetworkMode: RUN_NET.name,
+                PortBindings: { [`${edgePort}/tcp`]: [{ HostIp: '127.0.0.1', HostPort: String(hostPort) }] },
+                RestartPolicy: { Name: 'unless-stopped' },
+            },
+        });
+        edgeId = edge.Id;
+        try {
+            if (server && opts.svcNet) await docker.connect(opts.svcNet, edge.Id, ['app']);
+            await docker.start(edge.Id);
+            delete spec.ExposedPorts;
+            delete spec.HostConfig.PortBindings;
+            spec.HostConfig.NetworkMode = `container:${edge.Id}`;
+            labels['shakes.edge'] = edge.Id;
+        } catch (e) { await docker.remove(edge.Id).catch(() => {}); throw e; }
+    }
+    let c;
+    try {
+        c = await docker.create(name, { ...spec, Labels: labels });
+        // Private network with the project's services (reachable as "postgres" / "redis")
+        if (server && opts.svcNet && !edgeId) await docker.connect(opts.svcNet, c.Id, ['app']);
+        await docker.start(c.Id);
+    } catch (e) {
+        if (c) await docker.remove(c.Id).catch(() => {});
+        if (edgeId) await docker.remove(edgeId).catch(() => {});
+        throw e;
+    }
+    out.line(`Started ${name} on 127.0.0.1:${hostPort} (${server ? runtimeImage(p) : IMAGES.static})${edgeId ? ' with site plugins' : ''}`);
+    return edgeId
+        ? { containerId: c.Id, edgeId, hostPort, appPort: innerPort === 18899 ? 18898 : 18899 }
+        : { containerId: c.Id, edgeId: null, hostPort, appPort: innerPort };
 }
 
 /** Stops every other app container of the project/environment, then prunes old build dirs. */
 async function retire(projectId, environment, keepDeploymentId, out) {
-    for (const c of await managed([`shakes.project=${projectId}`, `shakes.env=${environment}`])) {
-        if (c.Labels['shakes.deployment'] === keepDeploymentId) continue;
-        await docker.stop(c.Id, 10);
-        await docker.remove(c.Id);
-        out?.line(`Retired previous container ${c.Names?.[0] || c.Id.slice(0, 12)}`);
+    for (const role of ['app', 'edge']) {
+        for (const c of await docker.list(['shakes.managed=true', `shakes.role=${role}`, `shakes.project=${projectId}`, `shakes.env=${environment}`])) {
+            if (c.Labels['shakes.deployment'] === keepDeploymentId) continue;
+            await docker.stop(c.Id, 10);
+            await docker.remove(c.Id);
+            if (role === 'app') out?.line(`Retired previous container ${c.Names?.[0] || c.Id.slice(0, 12)}`);
+        }
     }
 }
 
@@ -397,7 +445,7 @@ async function deploy(job) {
             const url = new URL(job.source.url);
             if (url.protocol !== 'https:') throw new Error('Only https Git URLs are supported');
             if (job.source.token) { url.username = 'x-access-token'; url.password = job.source.token; }
-            out.line(`▶ Cloning ${job.source.url} (${job.source.branch || 'default branch'})`);
+            out.line(`==> Cloning ${job.source.url} (${job.source.branch || 'default branch'})`);
             if (job.source.branch && !/^[\w][\w./-]{0,100}$/.test(job.source.branch)) throw new Error('Invalid branch name');
             const branch = job.source.branch ? `--branch '${job.source.branch}'` : '';
             await sandbox({
@@ -406,7 +454,7 @@ async function deploy(job) {
                 memoryMb: 512, cpu: 1, timeoutMs: 5 * 60 * 1000,
             });
         } else if (job.source.type === 'zip') {
-            out.line('▶ Fetching uploaded archive');
+            out.line('==> Fetching uploaded archive');
             await new Promise((resolve, reject) => {
                 const req = http.get(`${SOURCE_URL}/${job.deploymentId}`, { headers: { Authorization: `Bearer ${TOKEN}` } }, res => {
                     if (res.statusCode !== 200) { res.resume(); return reject(new Error(`Archive not available (${res.statusCode})`)); }
@@ -434,7 +482,7 @@ async function deploy(job) {
         const python = p.runtime === 'python';
         if (steps.length) {
             const image = python ? runtimeImage(p) : runtimeImage({ ...p, runtime: 'node' });
-            out.line(`▶ Building with ${image}: ${steps.join(' && ')}`);
+            out.line(`==> Building with ${image}: ${steps.join(' && ')}`);
             await sandbox({
                 name: `shakes-build-${job.deploymentId.slice(0, 8)}-build`, image, network: BUILD_NET.name,
                 // Python: the app dir is mounted at /app exactly as at runtime, so the virtualenv paths stay valid.
@@ -446,34 +494,34 @@ async function deploy(job) {
                     : { ...job.env, NODE_ENV: 'development' },
                 out, cmd: `set -e; ${steps.join(' && ')}`, memoryMb: 1536, cpu: 1,
             });
-            out.line('✓ Build finished');
+            out.line('[ok] Build finished');
         }
 
         // 3. Services, storage and release command
         await report({ deploymentId: job.deploymentId, status: 'deploying' });
         const svcNet = await withLock(`${p.id}:${job.environment}`, () => ensureServices(p, job.environment, job.services, out));
         const dataVol = p.persistentStorage && p.runtime !== 'static' && p.runtime !== 'spa' ? await ensureDataVolume(p.id, job.environment) : null;
-        if (dataVol) out.line('✓ Persistent storage mounted at /data');
+        if (dataVol) out.line('[ok] Persistent storage mounted at /data');
         const runEnv = { ...serviceEnv(job.services), ...(dataVol ? { DATA_DIR: '/data' } : {}), ...job.env };
         if (p.releaseCommand && p.releaseCommand.trim() && (p.runtime === 'node' || python)) {
-            out.line(`▶ Release command: ${p.releaseCommand}`);
+            out.line(`==> Release command: ${p.releaseCommand}`);
             await sandbox({
                 name: `shakes-build-${job.deploymentId.slice(0, 8)}-release`, image: runtimeImage(p),
                 network: svcNet || BUILD_NET.name, binds: [`${appDir}:/app`, ...(dataVol ? [`${dataVol}:/data`] : [])], workDir: '/app',
                 env: { ...runEnv, ...(python ? { PATH: PY_PATH } : { NODE_ENV: 'production' }) }, out,
                 cmd: `set -e; ${p.releaseCommand}`, memoryMb: Math.max(256, p.memoryMb), cpu: 1, timeoutMs: 10 * 60 * 1000,
             });
-            out.line('✓ Release command finished');
+            out.line('[ok] Release command finished');
         }
 
         // 4. Start + health check
-        out.line('▶ Starting new version');
+        out.line('==> Starting new version');
         runtime = await startRuntime(job, appDir, out, { svcNet, dataVol, env: runEnv });
-        await healthCheck(runtime.containerId, runtime.appPort, out, p.healthCheckPath);
+        await healthCheck(runtime.containerId, runtime.appPort, out, p.healthCheckPath, 90000, runtime.edgeId || runtime.containerId);
 
         // 5. Activate: route traffic, then retire the previous version
         writeCaddy(p.id, job.environment, job.hostnames || [], runtime.hostPort);
-        out.line(`✓ Live at ${(job.hostnames || []).map(h => `https://${h}`).join(', ') || `127.0.0.1:${runtime.hostPort}`}`);
+        out.line(`[ok] Live at ${(job.hostnames || []).map(h => `https://${h}`).join(', ') || `127.0.0.1:${runtime.hostPort}`}`);
         await new Promise(r => setTimeout(r, 3000)); // let Caddy reload before cutting the old version
         await retire(p.id, job.environment, job.deploymentId, out);
         fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ projectId: p.id, environment: job.environment, ok: true, createdAt: started, appDir, runtime: p.runtime }));
@@ -481,9 +529,9 @@ async function deploy(job) {
         await out.done();
         await report({ deploymentId: job.deploymentId, status: 'ready', hostPort: runtime.hostPort, containerId: runtime.containerId, durationMs: Date.now() - started });
     } catch (err) {
-        out.line(`✗ ${err.message}`);
+        out.line(`[error] ${err.message}`);
         out.line('The previous version (if any) keeps serving traffic.');
-        if (runtime) await docker.remove(runtime.containerId).catch(() => {});
+        if (runtime) { await docker.remove(runtime.containerId).catch(() => {}); if (runtime.edgeId) await docker.remove(runtime.edgeId).catch(() => {}); }
         await out.done();
         fs.rmSync(dir, { recursive: true, force: true });
         await report({ deploymentId: job.deploymentId, status: 'failed', error: err.message, durationMs: Date.now() - started });
@@ -500,7 +548,7 @@ async function activate(job) {
         if (!fs.existsSync(metaFile)) throw new Error('That build is no longer available (only the last 5 are kept)');
         const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
         if (meta.projectId !== job.project.id) throw new Error('Build belongs to another project');
-        out.line(`▶ Re-activating build ${job.fromDeploymentId.slice(0, 8)} (no rebuild)`);
+        out.line(`==> Re-activating build ${job.fromDeploymentId.slice(0, 8)} (no rebuild)`);
         await report({ deploymentId: job.deploymentId, status: 'deploying' });
         const jp = job.project;
         const svcNet = await withLock(`${jp.id}:${job.environment}`, () => ensureServices(jp, job.environment, job.services, out));
@@ -510,15 +558,15 @@ async function activate(job) {
         runtime = await startRuntime({ ...job, deploymentId: job.deploymentId }, meta.appDir, out, { svcNet, dataVol, env: runEnv });
         fs.mkdirSync(path.join(WORK, job.deploymentId), { recursive: true });
         fs.writeFileSync(path.join(WORK, job.deploymentId, 'meta.json'), JSON.stringify({ projectId: job.project.id, environment: job.environment, ok: false, rollbackOf: job.fromDeploymentId, createdAt: started, appDir: meta.appDir }));
-        await healthCheck(runtime.containerId, runtime.appPort, out, job.project.healthCheckPath);
+        await healthCheck(runtime.containerId, runtime.appPort, out, job.project.healthCheckPath, 90000, runtime.edgeId || runtime.containerId);
         writeCaddy(job.project.id, job.environment, job.hostnames || [], runtime.hostPort);
         await new Promise(r => setTimeout(r, 3000));
         await retire(job.project.id, job.environment, job.deploymentId, out);
         await out.done();
         await report({ deploymentId: job.deploymentId, status: 'ready', hostPort: runtime.hostPort, containerId: runtime.containerId, durationMs: Date.now() - started });
     } catch (err) {
-        out.line(`✗ ${err.message}`);
-        if (runtime) await docker.remove(runtime.containerId).catch(() => {});
+        out.line(`[error] ${err.message}`);
+        if (runtime) { await docker.remove(runtime.containerId).catch(() => {}); if (runtime.edgeId) await docker.remove(runtime.edgeId).catch(() => {}); }
         await out.done();
         await report({ deploymentId: job.deploymentId, status: 'failed', error: err.message, durationMs: Date.now() - started });
     }
@@ -543,7 +591,7 @@ function validJob(j, needSource) {
         && (!p.runtimeVersion || [...VERSIONS.node, ...VERSIONS.python].includes(p.runtimeVersion))
         && (!p.healthCheckPath || healthPathOk(p.healthCheckPath))
         && (p.releaseCommand === undefined || (typeof p.releaseCommand === 'string' && p.releaseCommand.length <= 1000))
-        && servicesOk(j.services)
+        && servicesOk(j.services) && injectOk(j.inject)
         && p.memoryMb >= 64 && p.memoryMb <= 2048 && p.cpu > 0 && p.cpu <= 2
         && (!p.outputDir || relOk(p.outputDir)) && (!p.rootDir || relOk(p.rootDir))
         && (!needSource || ['git', 'zip'].includes(j.source?.type))
@@ -620,12 +668,16 @@ const server = http.createServer(async (req, res) => {
                             rx: Object.values(s.networks || {}).reduce((a, n) => a + n.rx_bytes, 0),
                             tx: Object.values(s.networks || {}).reduce((a, n) => a + n.tx_bytes, 0),
                         };
+                        if (c.Labels['shakes.edge']) {
+                            const e = await docker.stats(c.Labels['shakes.edge']).catch(() => null);
+                            if (e) { usage.rx = Object.values(e.networks || {}).reduce((a, n) => a + n.rx_bytes, 0); usage.tx = Object.values(e.networks || {}).reduce((a, n) => a + n.tx_bytes, 0); }
+                        }
                     } catch { /* stats unavailable */ }
                 }
                 const info = await docker.inspect(c.Id).catch(() => null);
                 out.push({
                     deploymentId: c.Labels['shakes.deployment'], environment: c.Labels['shakes.env'], state: c.State, status: c.Status,
-                    startedAt: info?.State?.StartedAt, restarts: info?.RestartCount ?? 0, usage,
+                    startedAt: info?.State?.StartedAt, restarts: info?.RestartCount ?? 0, usage, plugins: !!c.Labels['shakes.edge'],
                 });
             }
             return send(200, { containers: out });
@@ -688,7 +740,9 @@ const server = http.createServer(async (req, res) => {
     fs.mkdirSync(WORK, { recursive: true });
     fs.mkdirSync(CADDY_DIR, { recursive: true });
     await docker.ensureNetwork(BUILD_NET.name, BUILD_NET.subnet);
-    await docker.ensureNetwork(RUN_NET.name, RUN_NET.subnet);
+    await docker.ensureNetwork(RUN_NET.name, RUN_NET.subnet, false, RUN_NET.ipRange);
+    const run = await docker.request('GET', `/networks/${RUN_NET.name}`);
+    if (!(run?.IPAM?.Config || []).some(c => c.IPRange === RUN_NET.ipRange)) log('WARNING: shakes-run has no reserved range; run deploy/host/migrate-run-network.sh');
     // The deployer joins the runtime network to health-check apps by container IP
     const self = process.env.HOSTNAME;
     // Fixed address: the host firewall allows only this IP to open connections into app containers.
@@ -696,4 +750,18 @@ const server = http.createServer(async (req, res) => {
         .catch(e => { if (!/already exists|endpoint with name/i.test(e.message)) log('connect to run network failed:', e.message); });
     for (const img of [IMAGES.node, IMAGES.git, IMAGES.static, IMAGES.tools]) docker.ensureImage(img).catch(e => log('pre-pull failed', img, e.message));
     server.listen(PORT, '0.0.0.0', () => log(`deployer listening on :${PORT}`));
+    // If an edge proxy restarted, the app attached to its network namespace must restart to rejoin it.
+    setInterval(async () => {
+        try {
+            for (const app of await docker.list(['shakes.managed=true', 'shakes.role=app'])) {
+                const edgeId = app.Labels['shakes.edge'];
+                if (!edgeId || app.State !== 'running') continue;
+                const [a, e] = await Promise.all([docker.inspect(app.Id), docker.inspect(edgeId).catch(() => null)]);
+                if (e && e.State?.Running && new Date(e.State.StartedAt) > new Date(a.State.StartedAt)) {
+                    log('edge restarted; restarting app', app.Names?.[0]);
+                    await docker.request('POST', `/containers/${app.Id}/restart?t=10`);
+                }
+            }
+        } catch (err) { log('edge watchdog', err.message); }
+    }, 60000);
 })().catch(e => { console.error(e); process.exit(1); });

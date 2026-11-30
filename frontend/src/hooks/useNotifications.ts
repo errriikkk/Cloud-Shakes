@@ -168,7 +168,7 @@ export function useNotifications() {
             }
             
             if (isIOSDevice && result === "granted" && !isPWA) {
-                console.info("💡 Para recibir notificaciones en background en iOS, instala la app agregándola a la pantalla de inicio");
+                console.info("Para recibir notificaciones en background en iOS, instala la app agregándola a la pantalla de inicio");
             }
             
             return result === "granted";

@@ -9,6 +9,10 @@
    ========================================================================== */
 @theme {
   --color-background: var(--background);
+  --color-popover: var(--popover);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-popover-foreground: var(--popover-foreground);
   --color-foreground: var(--foreground);
   --color-sidebar: var(--sidebar);
   --color-border: var(--border);
@@ -54,6 +58,9 @@
 :root {
   --background: #ffffff;
   --surface: #ffffff;
+  --popover: #ffffff;
+  --card: #ffffff;
+  --popover-foreground: #0b0b0c;
   --foreground: #0b0b0c;
   --sidebar: #fafafa;
   --border: #ebebed;
@@ -79,6 +86,9 @@
 .dark {
   --background: #09090a;
   --surface: #111113;
+  --popover: #141416;
+  --card: #111113;
+  --popover-foreground: #ededef;
   --foreground: #ededef;
   --sidebar: #0d0d0e;
   --border: #222226;
@@ -218,7 +228,13 @@
 .shakes-prose th { background: var(--muted); font-weight: 600; }
 .shakes-prose mark { background: rgb(250 204 21 / .35); color: inherit; border-radius: 3px; padding: 0 .1em; }
 .shakes-callout { display: flex; gap: .75em; background: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: .8em 1em; }
-.shakes-callout-emoji { font-size: 1.15em; line-height: 1.6; user-select: none; }
+.shakes-callout-icon { width: 1.15em; height: 1.15em; margin-top: .3em; flex-shrink: 0; user-select: none; background: currentColor; -webkit-mask: var(--callout-icon) center / contain no-repeat; mask: var(--callout-icon) center / contain no-repeat; }
+.shakes-callout, .shakes-callout[data-tone="info"] { --callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 16v-4M12 8h.01'/%3E%3C/svg%3E"); color: #0ea5e9; background: color-mix(in oklab, #0ea5e9 7%, var(--background)); border-color: color-mix(in oklab, #0ea5e9 25%, var(--border)); }
+.shakes-callout[data-tone="success"] { --callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='m9 12 2 2 4-4'/%3E%3C/svg%3E"); color: #10b981; background: color-mix(in oklab, #10b981 7%, var(--background)); border-color: color-mix(in oklab, #10b981 25%, var(--border)); }
+.shakes-callout[data-tone="warning"] { --callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3'/%3E%3Cpath d='M12 9v4M12 17h.01'/%3E%3C/svg%3E"); color: #f59e0b; background: color-mix(in oklab, #f59e0b 7%, var(--background)); border-color: color-mix(in oklab, #f59e0b 25%, var(--border)); }
+.shakes-callout[data-tone="danger"] { --callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7.86 2h8.28L22 7.86v8.28L16.14 22H7.86L2 16.14V7.86z'/%3E%3Cpath d='M12 8v4M12 16h.01'/%3E%3C/svg%3E"); color: #ef4444; background: color-mix(in oklab, #ef4444 7%, var(--background)); border-color: color-mix(in oklab, #ef4444 25%, var(--border)); }
+.shakes-callout[data-tone="neutral"] { --callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5'/%3E%3Cpath d='M9 18h6M10 22h4'/%3E%3C/svg%3E"); color: #64748b; background: color-mix(in oklab, #64748b 7%, var(--background)); border-color: color-mix(in oklab, #64748b 25%, var(--border)); }
+.shakes-callout-body { color: var(--foreground); }
 .shakes-callout-body { flex: 1; min-width: 0; }
 .shakes-callout-body > * + * { margin-top: .4em; }
 @media print {
@@ -242,3 +258,20 @@
 .doc-slide table { border-collapse: collapse; font-size: .7em; } .doc-slide th, .doc-slide td { border: 1px solid rgb(255 255 255 / .2); padding: .35em .6em; }
 .doc-slide .shakes-callout { display: flex; gap: .6em; background: rgb(255 255 255 / .06); border-radius: 12px; padding: .7em .9em; }
 .doc-slide mark { background: rgb(250 204 21 / .35); color: inherit; }
+
+/* Document page styles (per-document settings) */
+.doc-font-serif .shakes-prose { font-family: ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, Cambria, "Times New Roman", serif; }
+.doc-font-mono .shakes-prose { font-family: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace; font-size: .94em; }
+.doc-size-sm .shakes-prose { font-size: 14.5px; }
+.doc-size-lg .shakes-prose { font-size: 18.5px; line-height: 1.8; }
+.shakes-prose sub, .shakes-prose sup { font-size: .72em; }
+/* Small pop-in for menus and popovers */
+@keyframes shakes-pop { from { opacity: 0; transform: scale(.97) translateY(-2px); } to { opacity: 1; transform: none; } }
+.shakes-pop { animation: shakes-pop .12s ease-out; transform-origin: top left; }
+
+/* Word-style page break inside the editor (printed as a real page break) */
+.shakes-page-break { position: relative; height: 0; margin: 2.2em 0; border-top: 1px dashed color-mix(in oklab, var(--muted-foreground) 55%, transparent); }
+.shakes-page-break::after { content: "Salto de página"; position: absolute; left: 50%; top: -0.75em; transform: translateX(-50%); padding: 0 .6em; font-size: 11px; line-height: 1.5em; color: var(--muted-foreground); background: var(--background); }
+.ProseMirror-selectednode.shakes-page-break { border-top-color: var(--primary); }
+@media print { .shakes-page-break { border: 0; margin: 0; break-after: page; } .shakes-page-break::after { content: none; } }
+.shakes-prose p[data-indent], .shakes-prose h1[data-indent], .shakes-prose h2[data-indent], .shakes-prose h3[data-indent] { transition: margin-left .12s; }

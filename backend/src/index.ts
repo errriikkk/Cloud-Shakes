@@ -27,7 +27,7 @@ if (fs.existsSync(envPath)) {
 }
 
 if (!process.env.DATABASE_URL) {
-    console.warn('⚠️ DATABASE_URL is not defined in environment variables.');
+    console.warn('DATABASE_URL is not defined in environment variables.');
 }
 
 import authRoutes from './routes/auth';
@@ -37,6 +37,7 @@ import driveRoutes, { purgeExpiredTrash } from './routes/drive';
 import { startBackupScheduler } from './services/backup/engine';
 import systemRoutes from './routes/system';
 import deployRoutes, { publicDeployRouter, cleanupDeploySources } from './routes/deploy';
+import sitePluginRoutes, { publicSitePluginsRouter, runUptimeChecks, purgeSiteData } from './routes/sitePlugins';
 import shareRoutes from './routes/share';
 import folderRoutes from './routes/folders';
 import linkRoutes from './routes/links';
@@ -325,6 +326,7 @@ app.use('/api/files', csrfProtection);
 app.use('/api/folders', csrfProtection);
 app.use('/api/drive', csrfProtection);
 app.use('/api/deploy', publicDeployRouter);
+app.use('/api/deploy', publicSitePluginsRouter);
 app.use('/api/deploy', csrfProtection);
 app.use('/api/links', csrfProtectionLinks); // Custom CSRF for links (excludes public endpoints)
 app.use('/api/search', csrfProtection);
@@ -340,6 +342,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/drive', driveRoutes);
 app.use('/api/system', systemRoutes);
 app.use('/api/deploy', deployRoutes);
+app.use('/api/deploy', sitePluginRoutes);
 app.use('/api/files', uploadRoutes);
 app.use('/api/files', fileRoutes);
 app.use('/api/files', shareRoutes);
@@ -401,14 +404,14 @@ app.get('/device/verify', (req, res) => {
     </style>
 </head>
 <body>
-    <h1>🔐 Cloud Shakes</h1>
+    <h1>Cloud Shakes</h1>
     <p>Un dispositivo quiere conectarse a tu cuenta.</p>
     <div class="code">${safeUserCode}</div>
     <p>¿Autorizas este dispositivo?</p>
     <form method="POST" action="/device/confirm">
         <input type="hidden" name="userCode" value="${safeUserCode === '--------' ? '' : safeUserCode}">
-        <button type="submit" name="action" value="approve">✅ Autorizar</button>
-        <button type="submit" name="action" value="deny" class="deny">❌ Denegar</button>
+        <button type="submit" name="action" value="approve">Autorizar</button>
+        <button type="submit" name="action" value="deny" class="deny">Denegar</button>
     </form>
 </body>
 </html>`;
@@ -421,7 +424,7 @@ app.post('/device/confirm', (req, res) => {
     if (action === 'deny') {
         return res.send(`
             <html><body>
-                <h1>❌ Autorización denegada</h1>
+                <h1>Autorización denegada</h1>
                 <p>Puedes cerrar esta ventana.</p>
             </body></html>
         `);
@@ -437,7 +440,7 @@ app.post('/device/confirm', (req, res) => {
 
     res.send(`
         <html><body>
-            <h1>✅ ¡Autorizado!</h1>
+            <h1>¡Autorizado!</h1>
             <p>Tu dispositivo ha sido conectado. Puedes cerrar esta ventana.</p>
         </body></html>
     `);
@@ -445,7 +448,7 @@ app.post('/device/confirm', (req, res) => {
 
 // Global Error Handler
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-    console.error('❌ Global Error Handler:', err);
+    console.error('Global Error Handler:', err);
 
     const origin = req.headers.origin;
     if (origin && !res.get('Access-Control-Allow-Origin')) {
@@ -468,9 +471,9 @@ const start = async () => {
     let retries = 10;
     while (retries > 0) {
         try {
-            console.log('🔄 Attempting to connect to database...');
+            console.log('Attempting to connect to database...');
             await prisma.$connect();
-            console.log('✅ Database connected.');
+            console.log('Database connected.');
             break;
         } catch (err) {
             retries -= 1;
@@ -479,7 +482,7 @@ const start = async () => {
                 console.error(`Reason: ${err.message}`);
             }
             if (retries === 0) {
-                console.error('❌ Could not connect to database after 10 attempts.');
+                console.error('Could not connect to database after 10 attempts.');
                 throw err;
             }
             await new Promise(res => setTimeout(res, 5000));
@@ -496,18 +499,18 @@ const start = async () => {
 
     const missingVars = requiredEnvVars.filter(key => !process.env[key]);
     if (missingVars.length > 0) {
-        throw new Error(`❌ Missing required environment variables: ${missingVars.join(', ')}`);
+        throw new Error(`Missing required environment variables: ${missingVars.join(', ')}`);
     }
 
     await initStorage();
-    console.log('✅ MinIO storage initialized.');
+    console.log('MinIO storage initialized.');
 
     // Seed / update admin user from environment
     const adminUsername = process.env.ADMIN_USERNAME;
     const adminPassword = process.env.ADMIN_PASSWORD;
 
     if (!adminUsername || !adminPassword) {
-        throw new Error('❌ ADMIN_USERNAME and ADMIN_PASSWORD must be set.');
+        throw new Error('ADMIN_USERNAME and ADMIN_PASSWORD must be set.');
     }
 
     try {
@@ -526,9 +529,9 @@ const start = async () => {
                 isAdmin: true,
             },
         });
-        console.log(`✅ Admin user "${user.username}" is in sync with .env credentials.`);
+        console.log(`Admin user "${user.username}" is in sync with .env credentials.`);
     } catch (e) {
-        console.error('❌ Error seeding/updating admin user:', e);
+        console.error('Error seeding/updating admin user:', e);
     }
 
     setupCallHandlers(io);
@@ -537,16 +540,16 @@ const start = async () => {
     // Initialize plugin runtime service
     try {
         await pluginRuntimeService.initialize();
-        console.log('✅ Plugin runtime initialized');
+        console.log('Plugin runtime initialized');
     } catch (error) {
-        console.error('⚠️ Plugin runtime initialization failed:', error);
+        console.error('Plugin runtime initialization failed:', error);
         // Don't fail startup if plugins don't load
     }
 
     httpServer.listen(PORT, () => {
-        console.log(`🚀 Server running on port ${PORT}`);
-        console.log(`🔒 Security: Helmet enabled, CSRF protection active, login rate-limited`);
-        console.log(`📡 Socket.io: Ready for calls`);
+        console.log(`Server running on port ${PORT}`);
+        console.log(`Security: Helmet enabled, CSRF protection active, login rate-limited`);
+        console.log(`Socket.io: Ready for calls`);
         
         // Start antivirus scan worker
         setInterval(processPendingScans, 30000);
@@ -555,13 +558,15 @@ const start = async () => {
         setTimeout(() => purgeExpiredTrash().catch(e => console.error('[TRASH] purge failed', e)), 60_000);
         setInterval(() => purgeExpiredTrash().catch(e => console.error('[TRASH] purge failed', e)), 3600_000);
         setInterval(() => cleanupDeploySources().catch(e => console.error('[DEPLOY] source cleanup failed', e?.message)), 3600_000);
+        setInterval(() => runUptimeChecks().catch(e => console.error('[UPTIME] check failed', e?.message)), 60_000);
+        setInterval(() => purgeSiteData().catch(e => console.error('[SITE] purge failed', e?.message)), 6 * 3600_000);
         processPendingScans().catch(err => console.error('[Antivirus] Initial scan error:', err));
     });
 
 };
 
 start().catch((e) => {
-    console.error('❌ CRITICAL FAILURE during server startup:');
+    console.error('CRITICAL FAILURE during server startup:');
     console.error(e);
     process.exit(1);
 });

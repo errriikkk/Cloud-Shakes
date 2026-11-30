@@ -18,9 +18,9 @@ P='{"type":"paragraph","content":[{"type":"text","text":"%s"}]}'
 body() { printf '{"type":"doc","content":[%s]}' "$(printf "$P" "$1")"; }
 
 echo "== 1. Create from template (client metadata ignored)"
-D=$(C -X POST $API/api/documents -d "{\"title\":\"e2e doc\",\"icon\":\"🚀\",\"tags\":[\"e2e-tag\"],\"content\":{\"type\":\"doc\",\"content\":[$(printf "$P" 'hello world')],\"__acl\":[{\"userId\":\"x\",\"permission\":\"full\"}]}}")
+D=$(C -X POST $API/api/documents -d "{\"title\":\"e2e doc\",\"icon\":\"rocket:violet\",\"tags\":[\"e2e-tag\"],\"content\":{\"type\":\"doc\",\"content\":[$(printf "$P" 'hello world')],\"__acl\":[{\"userId\":\"x\",\"permission\":\"full\"}]}}")
 DID=$(echo "$D" | j "['id']")
-check "icon stored" "$(echo "$D" | j "['icon']")" "🚀"
+check "icon stored" "$(echo "$D" | j "['icon']")" "rocket:violet"
 check "tags stored" "$(echo "$D" | j "['tags'][0]")" "e2e-tag"
 check "injected __acl dropped" "$(echo "$D" | j "['content'].get('__acl')")" "None"
 
@@ -68,8 +68,31 @@ TAGS=$(python3 -c 'import json;print(json.dumps({"tags":["t%d"%i for i in range(
 check "too many tags" "$(C -o /dev/null -w '%{http_code}' -X PUT $API/api/documents/$DID -d "$TAGS")" "400"
 check "no auth" "$(curl -s $R -o /dev/null -w '%{http_code}' $API/api/documents/$DID)" "401"
 
-echo "== 8. Cleanup"
+echo "== 8. Settings, folders, duplicate and .sdoc import"
+U=$(C -X PUT $API/api/documents/$DID -d '{"settings":{"font":"serif","width":"wide"}}')
+U=$(C -X PUT $API/api/documents/$DID -d '{"settings":{"locked":true}}')
+check "settings merged" "$(echo "$U" | j "['settings']['font']")+$(echo "$U" | j "['settings']['locked']")" "serif+True"
+check "bad setting rejected" "$(C -o /dev/null -w '%{http_code}' -X PUT $API/api/documents/$DID -d '{"settings":{"font":"comic"}}')" "400"
+check "unknown folder rejected" "$(C -o /dev/null -w '%{http_code}' -X PUT $API/api/documents/$DID -d '{"folderId":"00000000-0000-4000-8000-000000000000"}')" "403"
+FOLD=$(C -X POST $API/api/folders -d '{"name":"e2e-docs-folder"}' | j "['id']")
+check "saved into own folder" "$(C -X PUT $API/api/documents/$DID -d "{\"folderId\":\"$FOLD\"}" | j "['folderId']")" "$FOLD"
+check "listed in the folder" "$(C "$API/api/documents?folderId=$FOLD" | j "['data'].__len__()")" "1"
+DUP=$(C -X POST $API/api/documents/$DID/duplicate)
+DUPID=$(echo "$DUP" | j "['id']")
+check "duplicate keeps folder" "$(echo "$DUP" | j "['folderId']")" "$FOLD"
+check "duplicate has no comments" "$(echo "$DUP" | j "['content']['__comments'].__len__()")" "0"
+SDOC='{"format":"shakes-doc","version":1,"title":"Imported e2e","icon":"rocket:violet","coverUrl":"cover:aurora","tags":["imp"],"settings":{"font":"mono"},"content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"from sdoc"}]}]},"exportedAt":"2026-01-01T00:00:00Z"}'
+IMP=$(C -X POST $API/api/documents/import -d "{\"sdoc\":$SDOC,\"folderId\":\"$FOLD\"}")
+IMPID=$(echo "$IMP" | j "['id']")
+check "sdoc imported" "$(echo "$IMP" | j "['title']")" "Imported e2e"
+check "sdoc cover kept" "$(echo "$IMP" | j "['coverUrl']")" "cover:aurora"
+check "invalid sdoc rejected" "$(C -o /dev/null -w '%{http_code}' -X POST $API/api/documents/import -d '{"sdoc":{"format":"other"}}')" "400"
+C -o /dev/null -X DELETE $API/api/documents/$DUPID; C -o /dev/null -X DELETE $API/api/documents/$IMPID
+
+echo "== 9. Cleanup"
 check "delete" "$(C -o /dev/null -w '%{http_code}' -X DELETE $API/api/documents/$DID)" "200"
 check "gone" "$(C -o /dev/null -w '%{http_code}' $API/api/documents/$DID)" "404"
+C -o /dev/null -X DELETE $API/api/folders/$FOLD
+C -o /dev/null -X DELETE $API/api/drive/trash/item -d "{\"type\":\"folder\",\"id\":\"$FOLD\"}"
 
 echo "== RESULT: $PASS passed, $FAILN failed"

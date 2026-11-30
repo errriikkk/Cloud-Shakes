@@ -8,11 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { motion, AnimatePresence } from "framer-motion";
 import { useTranslation } from "@/lib/i18n";
-import {
-    Loader2, Users, Shield, UserX, Plus, Trash2, Link as LinkIcon,
-    Copy, FileText, Calendar, Image, Link2, Video, BarChart3,
-    Activity, Folder, MessageSquare, ChevronDown, ChevronRight, Check
-} from "lucide-react";
+import { Loader2, Users, Shield, UserX, Plus, Trash2, Link as LinkIcon, Copy, FileText, Calendar, Image, Link2, Video, BarChart3, Activity, Folder, MessageSquare, ChevronDown, ChevronRight, Check, X } from "lucide-react";
 
 interface Role {
     id: string;
@@ -847,7 +843,7 @@ export default function TeamRolesSettingsPage() {
                                                                         : 'bg-muted/50 text-muted-foreground border border-transparent'
                                                                 }`}
                                                             >
-                                                                {isActive ? '✓' : '✗'} {p.label}
+                                                                {isActive ? <Check className="w-3 h-3 inline -mt-0.5 mr-0.5" /> : <X className="w-3 h-3 inline -mt-0.5 mr-0.5" />} {p.label}
                                                             </span>
                                                         );
                                                     })}

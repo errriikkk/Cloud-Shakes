@@ -54,7 +54,7 @@ function isRateLimited(ip: string): boolean {
 
 export const setupCallHandlers = (io: Server) => {
     io.on('connection', (socket: Socket) => {
-        console.log(`📡 New connection: ${socket.id}`);
+        console.log(`New connection: ${socket.id}`);
 
         socket.on('check-room', (roomId: string, callback: (data: { exists: boolean, needsPassword: boolean }) => void) => {
             const room = rooms.get(roomId);
@@ -122,7 +122,7 @@ export const setupCallHandlers = (io: Server) => {
             // Send current participant list to the new user
             socket.emit('room-users', Array.from(room.participants.values()));
 
-            console.log(`👤 ${username} joined room ${roomId}`);
+            console.log(`${username} joined room ${roomId}`);
         });
 
         socket.on('signal', ({ to, signal, from }: { to: string, signal: any, from: string }) => {
@@ -158,7 +158,7 @@ export const setupCallHandlers = (io: Server) => {
             const room = rooms.get(roomId);
             if (room && room.adminId === socket.id) {
                 io.to(userId).emit('admin:force-mute');
-                console.log(`👮 Admin muted ${userId} in ${roomId}`);
+                console.log(`Admin muted ${userId} in ${roomId}`);
             }
         });
 
@@ -170,7 +170,7 @@ export const setupCallHandlers = (io: Server) => {
                 if (kickedSocket) kickedSocket.leave(roomId);
                 room.participants.delete(userId);
                 io.to(roomId).emit('user-disconnected', userId);
-                console.log(`👮 Admin kicked ${userId} from ${roomId}`);
+                console.log(`Admin kicked ${userId} from ${roomId}`);
             }
         });
 
@@ -212,7 +212,7 @@ export const setupCallHandlers = (io: Server) => {
         });
 
         socket.on('disconnect', () => {
-            console.log(`🔌 Disconnected: ${socket.id}`);
+            console.log(`Disconnected: ${socket.id}`);
         });
     });
 };

@@ -7,7 +7,7 @@ import axios from "axios";
 import { io, Socket } from "socket.io-client";
 import type { Editor } from "@tiptap/react";
 import {
-  ArrowLeft, Star, BookOpen, PenLine, Presentation, PanelRight, MoreHorizontal, FileDown, FileCode2, FileJson,
+  Type as TypeIcon, FileText, Globe, Lock, Unlock, Copy as CopyIcon, FolderInput, FileBox, Link2, Folder as FolderIcon, ArrowLeft, Star, BookOpen, PenLine, Presentation, PanelRight, MoreHorizontal, FileDown, FileCode2, FileJson,
   Printer, Upload, History, Users, MessageSquare, GitPullRequestArrow, ListTree, Check, AlertCircle, Loader2,
   X, ImagePlus, Smile, Tag, ChevronLeft, ChevronRight, Maximize2, RotateCcw, Trash2, CircleDot,
 } from "lucide-react";
@@ -20,7 +20,11 @@ import { useAuth } from "@/context/AuthContext";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { docToMarkdown, markdownToHtml, wordCount } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
-import { DOC_COVERS as COVERS, coverStyle } from "@/lib/docTemplates";
+import { DOC_COVERS as COVERS, DOC_LANDSCAPES, coverImage, coverStyle } from "@/lib/docTemplates";
+import { DOC_COLORS, DOC_ICONS, DocIcon, parseDocIcon } from "@/lib/docIcons";
+import { buildSdoc, DocSettings, SDOC_MIME } from "@/lib/sdoc";
+import { FolderPicker } from "@/components/drive/FolderPicker";
+import type { FileAction } from "@/components/editor/WordRibbon";
 
 type Level = "read" | "edit" | "review" | "full";
 type Version = { id: string; title: string; createdAt: string };
@@ -36,7 +40,6 @@ const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 const RANK: Record<Level, number> = { read: 1, edit: 2, review: 3, full: 4 };
 const LEVEL_LABEL: Record<Level, string> = { read: "Lectura", edit: "Edición", review: "Revisión", full: "Total" };
 const SAVE_DELAY = 800;
-const ICONS = ["📄", "📝", "📘", "📗", "📙", "📕", "🗒️", "🗓️", "🚀", "🧩", "🛠️", "⚙️", "💡", "🎯", "📊", "📈", "🔒", "🧪", "🏁", "📦", "🌍", "❤️", "⭐", "🔥"];
 /** Only the ProseMirror body: server metadata (`__acl`, `__comments`…) never round-trips through the client. */
 const bodyOf = (c: any) => (c && typeof c === "object" && c.type === "doc" ? { type: "doc", content: Array.isArray(c.content) ? c.content : [] } : { type: "doc", content: [{ type: "paragraph" }] });
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -58,7 +61,8 @@ function download(name: string, data: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function standaloneHtml(title: string, icon: string | null, body: string) {
+function standaloneHtml(title: string, body: string, st: DocSettings = {}) {
+  const g = pageGeometry(st);
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
 <style>body{font:16px/1.7 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#0f172a;max-width:760px;margin:48px auto;padding:0 24px}
 h1,h2,h3{line-height:1.25;margin:1.6em 0 .5em}h1.doc-title{font-size:2.3em;margin-top:0}img{max-width:100%;border-radius:8px}
@@ -67,8 +71,18 @@ pre{background:#0f172a;color:#e2e8f0;padding:14px 16px;border-radius:10px;overfl
 table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #e2e8f0;padding:6px 10px;text-align:left;vertical-align:top}th{background:#f8fafc}
 ul[data-type=taskList]{list-style:none;padding-left:0}ul[data-type=taskList] li{display:flex;gap:.5em}ul[data-type=taskList] li>label{margin-top:.15em}
 .shakes-callout{display:flex;gap:.75em;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:.8em 1em}mark{background:#fef08a}hr{border:0;border-top:1px solid #e2e8f0;margin:2em 0}
-@media print{body{margin:0;max-width:none}a{color:inherit}}</style></head>
-<body><h1 class="doc-title">${icon ? esc(icon) + " " : ""}${esc(title)}</h1>${body}</body></html>`;
+.shakes-page-break{height:0;border:0}@page{size:${(st.pageSize || "a4") === "a4" ? "A4" : "letter"} ${st.orientation === "landscape" ? "landscape" : "portrait"};margin:${(g.my / 96 * 2.54).toFixed(2)}cm ${(g.mx / 96 * 2.54).toFixed(2)}cm}@media print{body{margin:0;max-width:none}a{color:inherit}.shakes-page-break{break-after:page}}</style></head>
+<body><h1 class="doc-title">${esc(title)}</h1>${body}</body></html>`;
+}
+
+// Page view geometry (96 dpi): A4 210x297 mm, Letter 8.5x11 in. Margins: Word presets.
+const PAGE = { a4: [794, 1123], letter: [816, 1056] } as const;
+const MARGINS = { normal: [96, 96], narrow: [48, 48], moderate: [96, 72], wide: [96, 192] } as const; // [top/bottom, left/right]
+function pageGeometry(st: DocSettings) {
+  const [w, h] = PAGE[st.pageSize || "a4"];
+  const [W, H] = st.orientation === "landscape" ? [h, w] : [w, h];
+  const [my, mx] = MARGINS[st.margins || "normal"];
+  return { W, H, my, mx };
 }
 
 /** Split the rendered document into slides at H1/H2 or horizontal rules. */
@@ -118,6 +132,23 @@ export default function DocumentDetailPage() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [iconOpen, setIconOpen] = useState(false);
   const [coverOpen, setCoverOpen] = useState(false);
+  const [coverTab, setCoverTab] = useState<"landscapes" | "colors" | "image">("landscapes");
+  const [pageOpen, setPageOpen] = useState(false);
+  const [settings, setSettings] = useState<DocSettings>({});
+  const [folderId, setFolderId] = useState<string | null>(null);
+  const [folderName, setFolderName] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [ribbonEl, setRibbonEl] = useState<HTMLDivElement | null>(null);
+  const [wide, setWide] = useState(true);
+  const [pages, setPages] = useState(1);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const docxRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1000px)");
+    const f = () => setWide(mq.matches); f();
+    mq.addEventListener("change", f);
+    return () => mq.removeEventListener("change", f);
+  }, []);
   const [tagDraft, setTagDraft] = useState("");
   const [slides, setSlides] = useState<string[] | null>(null);
   const [slide, setSlide] = useState(0);
@@ -137,7 +168,7 @@ export default function DocumentDetailPage() {
   const presentRef = useRef<HTMLDivElement>(null);
 
   // ---- Autosave: one request in flight, latest state always wins, retries with backoff
-  const stateRef = useRef({ title: "", content: null as any, icon: null as string | null, coverUrl: null as string | null, tags: [] as string[] });
+  const stateRef = useRef({ title: "", content: null as any, icon: null as string | null, coverUrl: null as string | null, tags: [] as string[], settings: {} as DocSettings });
   const dirtyRef = useRef<{ content: boolean; meta: boolean }>({ content: false, meta: false });
   const inFlightRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -161,7 +192,7 @@ export default function DocumentDetailPage() {
   const canComment = canCommentDocuments() && atLeast("edit");
   const canReview = canReviewDocuments() && atLeast("review");
   const canShare = canShareDocuments() && atLeast("full");
-  const editing = canEdit && mode === "edit";
+  const editing = canEdit && mode === "edit" && !settings.locked;
 
   const flush = useCallback(async (opts: { saveVersion?: boolean } = {}): Promise<boolean> => {
     if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
@@ -169,7 +200,7 @@ export default function DocumentDetailPage() {
     const dirty = dirtyRef.current;
     if (!dirty.content && !dirty.meta && !opts.saveVersion) return true;
     const s = stateRef.current;
-    const payload: any = { title: s.title.trim() || "Sin título", icon: s.icon, coverUrl: s.coverUrl, tags: s.tags };
+    const payload: any = { title: s.title.trim() || "Sin título", icon: s.icon, coverUrl: s.coverUrl, tags: s.tags, settings: s.settings };
     if (dirty.content || opts.saveVersion) payload.content = bodyOf(s.content);
     if (opts.saveVersion) payload.saveVersion = true;
     dirtyRef.current = { content: false, meta: false };
@@ -240,7 +271,11 @@ export default function DocumentDetailPage() {
       setSuggestions(Array.isArray(c.__suggestions) ? c.__suggestions : []);
       if (Array.isArray(c.__acl)) setAcl(c.__acl);
       const body = bodyOf(c);
-      stateRef.current = { title: data.title || "", content: body, icon: data.icon || null, coverUrl: data.coverUrl || null, tags: data.tags || [] };
+      stateRef.current = { title: data.title || "", content: body, icon: data.icon || null, coverUrl: data.coverUrl || null, tags: data.tags || [], settings: data.settings || {} };
+      setSettings(data.settings || {});
+      setFolderId(data.folderId || null);
+      if (data.folderId) axios.get(API_ENDPOINTS.FOLDERS.DETAIL(data.folderId), { withCredentials: true }).then(r => setFolderName(r.data?.name || r.data?.folder?.name || null)).catch(() => setFolderName(null));
+      else setFolderName(null);
       setContent(body);
       setExternalVersion(v => v + 1);
       setLoaded(true);
@@ -294,7 +329,22 @@ export default function DocumentDetailPage() {
 
   const onTitle = (v: string) => { setTitle(v); stateRef.current.title = v; markDirty("meta"); broadcast(); };
   const onIcon = (v: string | null) => { setIcon(v); stateRef.current.icon = v; setIconOpen(false); markDirty("meta"); };
-  const onCover = (v: string | null) => { setCoverUrl(v); stateRef.current.coverUrl = v; setCoverOpen(false); markDirty("meta"); };
+  const onIconKeep = (v: string) => { setIcon(v); stateRef.current.icon = v; markDirty("meta"); };
+  const onCover = (v: string | null, close = false) => { setCoverUrl(v); stateRef.current.coverUrl = v; if (close) setCoverOpen(false); markDirty("meta"); };
+  const onSettings = (patch: DocSettings) => { const next = { ...stateRef.current.settings, ...patch }; stateRef.current.settings = next; setSettings(next); markDirty("meta"); };
+  const moveTo = async (target: string | null) => {
+    await axios.put(API_ENDPOINTS.DOCUMENTS.DETAIL(docId), { folderId: target }, { withCredentials: true });
+    setFolderId(target);
+    if (target) { const r = await axios.get(API_ENDPOINTS.FOLDERS.DETAIL(target), { withCredentials: true }).catch(() => null); setFolderName(r?.data?.name || r?.data?.folder?.name || null); }
+    else setFolderName(null);
+    flash(target ? "Guardado en la carpeta" : "Ahora solo está en Documentos");
+  };
+  const duplicate = async () => {
+    setMenuOpen(false);
+    try { await flush(); const { data } = await axios.post(`${API_ENDPOINTS.DOCUMENTS.DETAIL(docId)}/duplicate`, {}, { withCredentials: true }); window.location.href = `/dashboard/documents/${data.id}`; }
+    catch (e: any) { flash(e?.response?.data?.message || "No se pudo duplicar", "err"); }
+  };
+  const copyLink = async () => { setMenuOpen(false); await navigator.clipboard.writeText(window.location.href); flash("Enlace copiado"); };
   const addTag = () => {
     const t = tagDraft.trim().replace(/^#/, "").slice(0, 40);
     setTagDraft("");
@@ -317,6 +367,7 @@ export default function DocumentDetailPage() {
       const fd = new FormData(); fd.append("file", file);
       const { data } = await axios.post(`${API}/api/files/upload`, fd, { withCredentials: true });
       onCover(`${API}/api/files/${data.id}/preview`);
+      onSettings({ coverY: 50 });
     } catch (e: any) { flash(e?.response?.data?.message || "No se pudo subir la portada", "err"); }
     finally { setBusy(false); }
   };
@@ -382,12 +433,13 @@ export default function DocumentDetailPage() {
 
   // ---- Export / import
   const currentDoc = () => (editor ? editor.getJSON() : bodyOf(content));
-  const exportAs = (kind: "md" | "html" | "json" | "pdf") => {
+  const exportAs = (kind: "md" | "html" | "json" | "pdf" | "sdoc") => {
     setMenuOpen(false);
     const name = fileSafe(title);
+    if (kind === "sdoc") return download(`${name}.sdoc`, JSON.stringify(buildSdoc({ title, icon, coverUrl, tags, settings, content: currentDoc() }), null, 2), SDOC_MIME);
     if (kind === "md") return download(`${name}.md`, docToMarkdown(currentDoc() as any, title || "Sin título"), "text/markdown;charset=utf-8");
     if (kind === "json") return download(`${name}.json`, JSON.stringify({ title, icon, tags, content: currentDoc(), exportedAt: new Date().toISOString() }, null, 2), "application/json");
-    const html = standaloneHtml(title || "Sin título", icon, editor?.getHTML() || "");
+    const html = standaloneHtml(title || "Sin título", editor?.getHTML() || "", settings);
     if (kind === "html") return download(`${name}.html`, html, "text/html;charset=utf-8");
     const w = window.open("", "_blank");
     if (!w) return flash("Permite las ventanas emergentes para imprimir", "err");
@@ -407,6 +459,57 @@ export default function DocumentDetailPage() {
     if (isEmpty) editor.commands.setContent(markdownToHtml(src), true);
     else editor.chain().focus().insertContent(markdownToHtml(src)).run();
     flash("Markdown importado");
+  };
+
+  // ---- Word (.docx) and file menu
+  const exportDocx = async () => {
+    setMenuOpen(false);
+    try {
+      flash("Generando documento de Word…");
+      const { docToDocx } = await import("@/lib/docx");
+      const blob = await docToDocx(currentDoc() as any, title || "Sin título", settings);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a"); a.href = url; a.download = `${fileSafe(title)}.docx`; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch (e: any) { flash(e?.message || "No se pudo exportar a Word", "err"); }
+  };
+  const importDocx = async (file: File) => {
+    if (!editor) return;
+    if (file.size > 25 * 1024 * 1024) return flash("Archivo demasiado grande (máx. 25 MB)", "err");
+    try {
+      flash("Importando documento de Word…");
+      const { docxToHtml } = await import("@/lib/docx");
+      let { html } = await docxToHtml(file);
+      // Embedded images arrive as data: URIs; store them in Drive instead of inside the document
+      const imgs = Array.from(new Set(html.match(/data:image\/[a-z+]+;base64,[A-Za-z0-9+/=]+/g) || []));
+      for (let i = 0; i < imgs.length; i++) {
+        const blob = await (await fetch(imgs[i])).blob();
+        const fd = new FormData(); fd.append("file", new File([blob], `${fileSafe(file.name.replace(/\.docx$/i, ""))}-${i + 1}.${blob.type.split("/")[1] || "png"}`, { type: blob.type }));
+        try {
+          const { data } = await axios.post(`${API}/api/files/upload`, fd, { withCredentials: true });
+          html = html.split(imgs[i]).join(`${API}/api/files/${data.id}/preview`);
+        } catch { html = html.split(imgs[i]).join(""); }
+      }
+      const isEmpty = editor.state.doc.textContent.trim() === "";
+      if (isEmpty && (!title || title === "Sin título")) onTitle(file.name.replace(/\.docx$/i, "").slice(0, 240));
+      if (isEmpty) editor.commands.setContent(html, true); else editor.chain().focus().insertContent(html).run();
+      flash(imgs.length ? `Word importado (${imgs.length} imágenes guardadas en Drive)` : "Word importado");
+    } catch (e: any) { flash(e?.message || "No se pudo leer el archivo de Word", "err"); }
+  };
+  const newDocument = async () => {
+    try { const { data } = await axios.post(API_ENDPOINTS.DOCUMENTS.BASE, { title: "Sin título", folderId }, { withCredentials: true }); window.open(`/dashboard/documents/${data.id}`, "_blank"); }
+    catch (e: any) { flash(e?.response?.data?.message || "No se pudo crear", "err"); }
+  };
+  const onFile = (a: FileAction) => {
+    if (a === "new") return newDocument();
+    if (a === "version") return saveVersion();
+    if (a === "print" || a === "export:pdf") return exportAs("pdf");
+    if (a === "export:docx") return exportDocx();
+    if (a === "export:md") return exportAs("md");
+    if (a === "export:html") return exportAs("html");
+    if (a === "export:sdoc") return exportAs("sdoc");
+    if (a === "import:docx") return docxRef.current?.click();
+    if (a === "import:md") return importRef.current?.click();
   };
 
   // ---- Presentation
@@ -436,6 +539,7 @@ export default function DocumentDetailPage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.shiftKey && e.key.toLowerCase() === "p") { e.preventDefault(); exportAs("pdf"); return; }
       if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); if (e.shiftKey) saveVersion(); else flush().then(ok => ok && flash("Guardado")); }
       if (mod && e.shiftKey && e.key.toLowerCase() === "e" && canEdit) { e.preventDefault(); setMode(m => (m === "edit" ? "read" : "edit")); }
     };
@@ -456,6 +560,17 @@ export default function DocumentDetailPage() {
   const openComments = comments.filter(c => !c.resolved);
   const pendingSuggestions = suggestions.filter(s => !s.status || s.status === "pending");
   const others = presence.filter((p, i, arr) => p.userId !== user?.id && arr.findIndex(x => x.userId === p.userId) === i);
+
+  const pageView = (settings.view || "page") === "page" && wide && mode !== "read";
+  const geo = pageGeometry(settings);
+  const zoom = Math.max(50, Math.min(200, settings.zoom || 100));
+  useEffect(() => {
+    const el = sheetRef.current;
+    if (!el || !pageView) return;
+    const ro = new ResizeObserver(() => setPages(Math.max(1, Math.ceil((el.offsetHeight - 1) / geo.H))));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [pageView, geo.H, loaded]);
 
   const jumpTo = (i: number) => {
     const el = editor?.view.dom.querySelectorAll("h1, h2, h3, h4, h5, h6")[i] as HTMLElement | undefined;
@@ -478,7 +593,10 @@ export default function DocumentDetailPage() {
     );
   }
 
-  const cover = coverStyle(coverUrl);
+  const cover = coverStyle(coverUrl, settings.coverY ?? 50);
+  const fontCls = settings.font === "serif" ? "doc-font-serif" : settings.font === "mono" ? "doc-font-mono" : "";
+  const sizeCls = settings.size === "sm" ? "doc-size-sm" : settings.size === "lg" ? "doc-size-lg" : "";
+  const widthCls = settings.width === "full" ? "max-w-none" : settings.width === "wide" ? "max-w-[1120px]" : mode === "read" ? "max-w-[720px]" : "max-w-[860px]";
   const savePill = (() => {
     if (!canEdit) return <span className="text-xs text-muted-foreground inline-flex items-center gap-1.5"><BookOpen className="w-3.5 h-3.5" /> Solo lectura</span>;
     switch (saveState) {
@@ -507,7 +625,13 @@ export default function DocumentDetailPage() {
           <div className="min-w-0 flex items-center gap-1.5 text-sm">
             <Link href="/dashboard/documents" className="text-muted-foreground hover:text-foreground hidden sm:inline">Documentos</Link>
             <span className="text-muted-foreground/50 hidden sm:inline">/</span>
-            <span className="truncate font-medium">{icon ? `${icon} ` : ""}{title || "Sin título"}</span>
+            {folderName && <>
+              <button onClick={() => setPickerOpen(true)} className="hidden sm:inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"><FolderIcon className="w-3.5 h-3.5" />{folderName}</button>
+              <span className="text-muted-foreground/50 hidden sm:inline">/</span>
+            </>}
+            <DocIcon value={icon} size="sm" />
+            <span className="truncate font-medium">{title || "Sin título"}</span>
+            {settings.locked && <Lock className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-label="Bloqueado" />}
           </div>
           <div className="ml-2 hidden md:block">{savePill}</div>
           {remoteNote && <span className="text-xs text-primary hidden lg:inline">{remoteNote}</span>}
@@ -518,6 +642,49 @@ export default function DocumentDetailPage() {
                   <span key={p.userId} className="w-7 h-7 rounded-full bg-primary/15 text-primary text-[10px] font-semibold flex items-center justify-center ring-2 ring-background">{initials(p.displayName || p.username)}</span>
                 ))}
                 {others.length > 4 && <span className="w-7 h-7 rounded-full bg-muted text-[10px] flex items-center justify-center ring-2 ring-background">+{others.length - 4}</span>}
+              </div>
+            )}
+            {canEdit && (
+              <div className="relative">
+                <button onClick={() => setPageOpen(o => !o)} className={cn("p-2 rounded-lg hover:bg-muted", pageOpen ? "text-foreground" : "text-muted-foreground")} title="Estilo de página"><TypeIcon className="w-4 h-4" /></button>
+                {pageOpen && (
+                  <>
+                    <div className="fixed inset-0 z-30" onClick={() => setPageOpen(false)} />
+                    <div className="absolute right-0 mt-1 z-40 w-72 rounded-xl border border-border/60 bg-popover shadow-xl p-3 space-y-3 text-sm">
+                      <div>
+                        <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1.5">Tipografía</p>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {([["sans", "Sans", "font-sans"], ["serif", "Serif", "font-serif"], ["mono", "Mono", "font-mono"]] as const).map(([id, label, cls]) => (
+                            <button key={id} onClick={() => onSettings({ font: id })} className={cn("rounded-lg border py-2 flex flex-col items-center", (settings.font || "sans") === id ? "border-foreground/50 bg-muted" : "border-border hover:bg-muted/50")}>
+                              <span className={cn("text-lg leading-none", cls)}>Ag</span><span className="text-[11px] text-muted-foreground mt-1">{label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1.5">Tamaño del texto</p>
+                        <div className="flex rounded-lg border border-border p-0.5">
+                          {([["sm", "Pequeño"], ["md", "Normal"], ["lg", "Grande"]] as const).map(([id, label]) => (
+                            <button key={id} onClick={() => onSettings({ size: id })} className={cn("flex-1 py-1 rounded-md text-xs", (settings.size || "md") === id ? "bg-muted font-medium" : "text-muted-foreground")}>{label}</button>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1.5">Ancho de página</p>
+                        <div className="flex rounded-lg border border-border p-0.5">
+                          {([["normal", "Normal"], ["wide", "Ancho"], ["full", "Completo"]] as const).map(([id, label]) => (
+                            <button key={id} onClick={() => onSettings({ width: id })} className={cn("flex-1 py-1 rounded-md text-xs", (settings.width || "normal") === id ? "bg-muted font-medium" : "text-muted-foreground")}>{label}</button>
+                          ))}
+                        </div>
+                      </div>
+                      <button onClick={() => { onSettings({ locked: !settings.locked }); setPageOpen(false); }} className="w-full flex items-center gap-2 rounded-lg border border-border px-3 py-2 hover:bg-muted/50">
+                        {settings.locked ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+                        <span className="flex-1 text-left">{settings.locked ? "Desbloquear edición" : "Bloquear edición"}</span>
+                      </button>
+                      <p className="text-[11px] text-muted-foreground">Bloquear evita cambios accidentales; cualquier editor puede desbloquearlo.</p>
+                    </div>
+                  </>
+                )}
               </div>
             )}
             {canEdit && <button onClick={toggleStar} className={cn("p-2 rounded-lg hover:bg-muted", starred ? "text-amber-500" : "text-muted-foreground")} aria-label={starred ? "Quitar de favoritos" : "Añadir a favoritos"} title="Favorito">
@@ -538,8 +705,13 @@ export default function DocumentDetailPage() {
                   <div role="menu" className="absolute right-0 mt-1 z-40 w-60 rounded-xl border border-border/60 bg-popover shadow-xl p-1 text-sm">
                     {canEdit && <MenuItem icon={History} label="Guardar versión" hint="Ctrl+Shift+S" onClick={() => { setMenuOpen(false); saveVersion(); }} />}
                     {canEdit && <MenuItem icon={Upload} label="Importar Markdown…" onClick={() => { setMenuOpen(false); importRef.current?.click(); }} />}
+                    {canEdit && <MenuItem icon={FolderInput} label={folderId ? "Mover a otra carpeta…" : "Guardar en una carpeta…"} onClick={() => { setMenuOpen(false); setPickerOpen(true); }} />}
+                    <MenuItem icon={CopyIcon} label="Duplicar" onClick={duplicate} />
+                    <MenuItem icon={Link2} label="Copiar enlace" onClick={copyLink} />
                     <div className="h-px bg-border/60 my-1" />
                     <p className="px-2.5 pt-1 pb-0.5 text-[11px] uppercase tracking-wide text-muted-foreground">Exportar</p>
+                    <MenuItem icon={FileText} label="Word (.docx)" onClick={exportDocx} />
+                    <MenuItem icon={FileBox} label="Documento SHAKES (.sdoc)" onClick={() => exportAs("sdoc")} />
                     <MenuItem icon={Printer} label="PDF (imprimir)" onClick={() => exportAs("pdf")} />
                     <MenuItem icon={FileDown} label="Markdown (.md)" onClick={() => exportAs("md")} />
                     <MenuItem icon={FileCode2} label="HTML (.html)" onClick={() => exportAs("html")} />
@@ -552,22 +724,30 @@ export default function DocumentDetailPage() {
         </div>
         <input ref={importRef} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) importMarkdown(f); e.target.value = ""; }} />
         <input ref={coverFileRef} type="file" accept="image/*" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) uploadCover(f); e.target.value = ""; }} />
+        <input ref={docxRef} type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) importDocx(f); e.target.value = ""; }} />
+        <div ref={setRibbonEl} className="shrink-0 z-10" />
 
         <div className="flex-1 flex min-h-0">
           {/* Document */}
-          <div className="flex-1 min-w-0 overflow-y-auto">
+          <div className={cn("flex-1 min-w-0 overflow-auto", pageView && "bg-[#e9ebef] dark:bg-[#0b0c0e]")}>
+           <div className={cn(pageView && "py-10 px-6 w-fit min-w-full")}>
+           <div ref={sheetRef} className={cn(pageView && "mx-auto bg-white dark:bg-[#18191c] shadow-[0_1px_3px_rgba(0,0,0,.10),0_10px_30px_rgba(0,0,0,.08)] overflow-hidden")}
+             style={pageView ? {
+               width: geo.W, minHeight: geo.H, zoom: zoom / 100,
+               backgroundImage: `repeating-linear-gradient(to bottom, transparent 0, transparent ${geo.H - 1}px, rgba(120,120,130,.35) ${geo.H - 1}px, rgba(120,120,130,.35) ${geo.H}px)`,
+             } : undefined}>
             {cover && (
               <div className="relative h-44 md:h-56 group" style={cover}>
                 {editing && (
-                  <div className="absolute right-4 bottom-3 flex gap-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition">
-                    <button onClick={() => setCoverOpen(true)} className="px-2.5 py-1 rounded-md text-xs bg-black/50 text-white hover:bg-black/60">Cambiar portada</button>
-                    <button onClick={() => onCover(null)} className="px-2.5 py-1 rounded-md text-xs bg-black/50 text-white hover:bg-black/60">Quitar</button>
+                  <div className="absolute right-4 bottom-3 flex gap-1.5 md:opacity-0 md:group-hover:opacity-100 focus-within:opacity-100 transition">
+                    <button onClick={() => setCoverOpen(true)} className="px-2.5 py-1.5 rounded-md text-xs font-medium bg-black/55 text-white backdrop-blur hover:bg-black/70">Cambiar portada</button>
+                    <button onClick={() => onCover(null)} className="px-2.5 py-1.5 rounded-md text-xs font-medium bg-black/55 text-white backdrop-blur hover:bg-black/70">Quitar</button>
                   </div>
                 )}
               </div>
             )}
 
-            <div className={cn("mx-auto px-5 md:px-10 pb-24", mode === "read" ? "max-w-[720px]" : "max-w-[860px]")}>
+            <div className={cn(!pageView && cn("mx-auto px-5 md:px-10 pb-24", widthCls))} style={pageView ? { padding: `${cover ? 24 : geo.my}px ${geo.mx}px ${geo.my}px` } : undefined}>
               {!loaded ? (
                 <div className="pt-16 space-y-4 animate-pulse">
                   <div className="h-10 w-2/3 rounded-lg bg-muted" />
@@ -576,22 +756,38 @@ export default function DocumentDetailPage() {
                 </div>
               ) : (
                 <>
-                  <div className={cn("relative", cover ? "-mt-9" : "pt-12")}>
-                    {icon && (
-                      <button disabled={!editing} onClick={() => setIconOpen(o => !o)} className="text-5xl leading-none mb-3 rounded-xl p-1 -ml-1 hover:bg-muted/60 disabled:hover:bg-transparent" aria-label="Cambiar icono">{icon}</button>
+                  <div className={cn("relative", cover ? "-mt-9" : pageView ? "" : "pt-12")}>
+                    {icon && parseDocIcon(icon) && (
+                      <button disabled={!editing} onClick={() => setIconOpen(o => !o)} className={cn("mb-3 rounded-2xl ring-4 ring-background disabled:cursor-default", cover && "shadow-lg")} aria-label="Cambiar icono"><DocIcon value={icon} size="xl" className="bg-background" /></button>
                     )}
                     {editing && (
                       <div className="flex flex-wrap gap-1 mb-2 text-xs text-muted-foreground opacity-70 hover:opacity-100 transition">
-                        {!icon && <button onClick={() => setIconOpen(o => !o)} className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-muted"><Smile className="w-3.5 h-3.5" /> Añadir icono</button>}
+                        {!parseDocIcon(icon) && <button onClick={() => setIconOpen(o => !o)} className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-muted"><Smile className="w-3.5 h-3.5" /> Añadir icono</button>}
                         {!cover && <button onClick={() => setCoverOpen(true)} className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-muted"><ImagePlus className="w-3.5 h-3.5" /> Añadir portada</button>}
                       </div>
                     )}
                     {iconOpen && editing && (
                       <>
                         <div className="fixed inset-0 z-30" onClick={() => setIconOpen(false)} />
-                        <div className="absolute z-40 mt-1 w-72 rounded-xl border border-border/60 bg-popover shadow-xl p-2">
-                          <div className="grid grid-cols-8 gap-1">
-                            {ICONS.map(e => <button key={e} onClick={() => onIcon(e)} className="text-xl h-8 rounded-md hover:bg-muted">{e}</button>)}
+                        <div className="absolute z-40 mt-1 w-80 rounded-xl border border-border/60 bg-popover shadow-xl p-3">
+                          <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1.5">Color</p>
+                          <div className="flex gap-1.5 mb-3">
+                            {Object.entries(DOC_COLORS).map(([c, v]) => {
+                              const cur = parseDocIcon(icon);
+                              return <button key={c} onClick={() => onIconKeep(`${cur?.name || "file-text"}:${c}`)} className={cn("w-6 h-6 rounded-full", v.swatch, (cur?.color || "slate") === c && "ring-2 ring-offset-2 ring-offset-popover ring-foreground/40")} aria-label={c} />;
+                            })}
+                          </div>
+                          <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1.5">Icono</p>
+                          <div className="grid grid-cols-8 gap-1 max-h-56 overflow-y-auto">
+                            {Object.entries(DOC_ICONS).map(([name, I]) => {
+                              const cur = parseDocIcon(icon);
+                              return (
+                                <button key={name} onClick={() => onIcon(`${name}:${cur?.color || "slate"}`)} title={name}
+                                  className={cn("h-9 rounded-md flex items-center justify-center hover:bg-muted", cur?.name === name && "bg-muted ring-1 ring-foreground/20", DOC_COLORS[cur?.color || "slate"].fg)}>
+                                  <I className="w-4 h-4" strokeWidth={1.75} />
+                                </button>
+                              );
+                            })}
                           </div>
                           {icon && <button onClick={() => onIcon(null)} className="mt-2 w-full text-xs text-muted-foreground hover:text-foreground py-1 rounded-md hover:bg-muted">Quitar icono</button>}
                         </div>
@@ -628,14 +824,24 @@ export default function DocumentDetailPage() {
                     <div className="md:hidden mt-2">{savePill}</div>
                   </div>
 
-                  <div className={cn("mt-6 doc-surface", mode === "read" && "doc-reading")}>
+                  {settings.locked && canEdit && (
+                    <div className="mt-5 flex items-center gap-3 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm">
+                      <Lock className="w-4 h-4 text-muted-foreground" />
+                      <span className="flex-1">Documento bloqueado para evitar cambios.</span>
+                      <button onClick={() => onSettings({ locked: false })} className="text-sm font-medium hover:underline">Desbloquear</button>
+                    </div>
+                  )}
+                  <div className={cn("mt-6 doc-surface", mode === "read" && "doc-reading", fontCls, sizeCls)}>
                     {content && (
-                      <TipTapEditor content={content} onChange={onEditorChange} editable={editing} onReady={setEditor} externalVersion={externalVersion} minimal={!editing} />
+                      <TipTapEditor content={content} onChange={onEditorChange} editable={editing} onReady={setEditor} externalVersion={externalVersion} minimal={!editing}
+                        ribbonTarget={ribbonEl} docSettings={settings} onDocSettings={onSettings} onComments={() => setPanel("comments")} onFile={onFile} />
                     )}
                   </div>
                 </>
               )}
             </div>
+           </div>
+           </div>
           </div>
 
           {/* Side panel */}
@@ -788,26 +994,83 @@ export default function DocumentDetailPage() {
             </aside>
           )}
         </div>
+
+        {/* Status bar (Word-like) */}
+        {loaded && (
+          <div className="shrink-0 h-8 flex items-center gap-4 px-3 md:px-4 border-t border-border bg-background text-[12px] text-muted-foreground select-none">
+            {pageView && <span className="tabular-nums">{pages === 1 ? "1 página" : `${pages} páginas`}</span>}
+            <span className="tabular-nums">{stats.words.toLocaleString("es-ES")} palabras</span>
+            <span className="hidden sm:inline tabular-nums">{stats.chars.toLocaleString("es-ES")} caracteres</span>
+            <span className="hidden md:inline">Español (España)</span>
+            <div className="ml-auto flex items-center gap-1">
+              <button onClick={() => onSettings({ view: "page" })} disabled={!canEdit} title="Diseño de impresión" className={cn("hidden lg:inline-flex p-1 rounded hover:bg-muted", pageView && "text-foreground bg-muted")}><FileText className="w-3.5 h-3.5" /></button>
+              <button onClick={() => onSettings({ view: "web" })} disabled={!canEdit} title="Diseño web" className={cn("hidden lg:inline-flex p-1 rounded hover:bg-muted", !pageView && "text-foreground bg-muted")}><Globe className="w-3.5 h-3.5" /></button>
+              {pageView && (
+                <div className="hidden lg:flex items-center gap-1.5 ml-2">
+                  <button onClick={() => onSettings({ zoom: Math.max(50, zoom - 10) })} className="w-5 h-5 rounded hover:bg-muted" aria-label="Alejar">−</button>
+                  <input type="range" min={50} max={200} step={10} value={zoom} onChange={e => onSettings({ zoom: Number(e.target.value) })} className="w-24 accent-[var(--primary)]" aria-label="Zoom" />
+                  <button onClick={() => onSettings({ zoom: Math.min(200, zoom + 10) })} className="w-5 h-5 rounded hover:bg-muted" aria-label="Acercar">+</button>
+                  <button onClick={() => onSettings({ zoom: 100 })} className="w-10 text-right tabular-nums hover:text-foreground" title="Restablecer zoom">{zoom}%</button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Cover picker */}
       {coverOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setCoverOpen(false)}>
-          <div className="w-full max-w-md rounded-2xl border border-border/60 bg-popover p-4 shadow-2xl" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-3">
-              <p className="font-semibold text-sm">Portada</p>
-              <button onClick={() => setCoverOpen(false)} className="p-1 rounded-md hover:bg-muted" aria-label="Cerrar"><X className="w-4 h-4" /></button>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4" onClick={() => setCoverOpen(false)}>
+          <div className="w-full max-w-2xl rounded-2xl border border-border/60 bg-popover shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
+            <div className="relative h-40 bg-muted" style={coverStyle(coverUrl, settings.coverY ?? 50) || undefined}>
+              {!coverUrl && <p className="absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">Sin portada</p>}
+              <button onClick={() => setCoverOpen(false)} className="absolute top-3 right-3 p-1.5 rounded-lg bg-black/50 text-white hover:bg-black/70" aria-label="Cerrar"><X className="w-4 h-4" /></button>
             </div>
-            <div className="grid grid-cols-4 gap-2">
-              {COVERS.map((g, i) => <button key={i} onClick={() => onCover(`gradient:${i}`)} className={cn("h-14 rounded-lg ring-offset-2 ring-offset-popover", coverUrl === `gradient:${i}` && "ring-2 ring-primary")} style={{ background: g }} aria-label={`Degradado ${i + 1}`} />)}
+            <div className="p-4 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex rounded-lg border border-border p-0.5 text-sm">
+                  {([["landscapes", "Paisajes"], ["colors", "Colores"], ["image", "Tu imagen"]] as const).map(([id, label]) => (
+                    <button key={id} onClick={() => setCoverTab(id)} className={cn("px-3 py-1 rounded-md", coverTab === id ? "bg-muted font-medium" : "text-muted-foreground")}>{label}</button>
+                  ))}
+                </div>
+                {coverUrl && <button onClick={() => onCover(null)} className="text-sm text-muted-foreground hover:text-red-600">Quitar portada</button>}
+              </div>
+              {coverTab === "landscapes" && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-64 overflow-y-auto pr-1">
+                  {DOC_LANDSCAPES.map(l => (
+                    <button key={l.id} onClick={() => onCover(`cover:${l.id}`)} className={cn("group rounded-lg overflow-hidden border text-left", coverUrl === `cover:${l.id}` ? "border-foreground ring-2 ring-foreground/20" : "border-border hover:border-foreground/30")}>
+                      <img src={coverImage(`cover:${l.id}`)} alt="" className="h-16 w-full object-cover" loading="lazy" />
+                      <span className="block px-2 py-1 text-[11px] text-muted-foreground truncate">{l.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {coverTab === "colors" && (
+                <div className="grid grid-cols-4 gap-2">
+                  {COVERS.map((g, i) => <button key={i} onClick={() => onCover(`gradient:${i}`)} className={cn("h-16 rounded-lg ring-offset-2 ring-offset-popover", coverUrl === `gradient:${i}` && "ring-2 ring-foreground/40")} style={{ background: g }} aria-label={`Degradado ${i + 1}`} />)}
+                </div>
+              )}
+              {coverTab === "image" && (
+                <div className="space-y-2">
+                  <button onClick={() => coverFileRef.current?.click()} disabled={busy} className="w-full h-24 rounded-xl border-2 border-dashed border-border text-sm hover:bg-muted/50 inline-flex flex-col items-center justify-center gap-1.5 disabled:opacity-50">
+                    {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <ImagePlus className="w-5 h-5" />}<span>Subir una imagen (JPG, PNG, WebP)</span>
+                  </button>
+                  <p className="text-[11px] text-muted-foreground">Se guarda en tu Drive. Recomendado: 1600 × 500 px o más.</p>
+                </div>
+              )}
+              {coverUrl && !/^gradient:/.test(coverUrl) && (
+                <label className="block space-y-1.5">
+                  <span className="text-xs text-muted-foreground">Posición vertical · {Math.round(settings.coverY ?? 50)}%</span>
+                  <input type="range" min={0} max={100} value={settings.coverY ?? 50} onChange={e => onSettings({ coverY: Number(e.target.value) })} className="w-full accent-[var(--primary)]" />
+                </label>
+              )}
+              <div className="flex justify-end"><button onClick={() => setCoverOpen(false)} className="h-9 px-4 rounded-lg bg-primary text-primary-foreground text-sm font-medium">Listo</button></div>
             </div>
-            <button onClick={() => coverFileRef.current?.click()} disabled={busy} className="mt-3 w-full h-9 rounded-lg border border-dashed border-border text-sm hover:bg-muted inline-flex items-center justify-center gap-2 disabled:opacity-50">
-              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImagePlus className="w-4 h-4" />} Subir imagen
-            </button>
-            <p className="mt-2 text-[11px] text-muted-foreground">La imagen se guarda en tu Drive.</p>
           </div>
         </div>
       )}
+
+      <FolderPicker open={pickerOpen} onClose={() => setPickerOpen(false)} onPick={id => moveTo(id)} title="Guardar documento en una carpeta" allowNone currentId={folderId} />
 
       {/* Presentation */}
       {slides && (

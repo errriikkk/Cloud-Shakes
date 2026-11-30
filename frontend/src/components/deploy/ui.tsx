@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { Check, Copy, CheckCircle2, XCircle, Loader2, Circle } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
-import { API, STATUS, buildSteps, isBusy, secs } from "@/lib/deploy";
+import { API, STATUS, buildSteps, isBusy, isErrorLine, isOkLine, isStepLine, secs } from "@/lib/deploy";
 import { cn } from "@/lib/utils";
 
 export const ENV_LABEL: Record<string, string> = { production: "Producción", preview: "Preview" };
@@ -97,7 +97,7 @@ export function BuildLogModal({ id, onClose }: { id: string | null; onClose: () 
                     </div>
                     <pre ref={boxRef} className="h-[62vh] overflow-auto rounded-lg bg-[#0b0b0c] text-[#d4d4d8] text-[12px] leading-relaxed p-4 font-mono whitespace-pre-wrap break-words">
                         {(dep.buildLog || "Esperando al worker…").split("\n").map((l: string, i: number) => (
-                            <span key={i} className={cn("block", l.startsWith("▶") && "text-sky-300 font-semibold mt-2", l.startsWith("✓") && "text-emerald-400", l.startsWith("✗") && "text-red-400 font-semibold")}>{l || " "}</span>
+                            <span key={i} className={cn("block", isStepLine(l) && "text-sky-300 font-semibold mt-2", isOkLine(l) && "text-emerald-400", isErrorLine(l) && "text-red-400 font-semibold")}>{l || " "}</span>
                         ))}
                     </pre>
                 </div>

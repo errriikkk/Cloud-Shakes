@@ -16,6 +16,7 @@ import { protect, AuthRequest } from '../middleware/authMiddleware';
 import { encryptCredential, decryptCredential } from '../utils/encryption';
 import { minioClient, BUCKET_NAME } from '../utils/storage';
 import { createActivity } from './activity';
+import { injectionFor } from './sitePlugins';
 
 const router = express.Router();
 export const publicDeployRouter = express.Router(); // webhooks + deployer callbacks (no session)
@@ -142,9 +143,10 @@ async function verifyDns(hostname: string): Promise<{ ok: boolean; detail: strin
 /** Creates a deployment row and hands the job to the deployer. */
 async function startDeployment(project: any, environment: Env, opts: { source: 'git' | 'zip'; trigger: string; userId?: string; commitSha?: string; commitMessage?: string; id?: string }) {
     if (opts.source === 'git' && !project.repoUrl) throw Object.assign(new Error('This project has no Git repository'), { status: 400 });
+    const inject = await injectionFor(project.id);
     const dep = await prisma.deployment.create({
         data: {
-            ...(opts.id ? { id: opts.id } : {}),
+            ...(opts.id ? { id: opts.id } : {}), injected: !!inject,
             projectId: project.id, environment, source: opts.source, trigger: opts.trigger, createdById: opts.userId,
             branch: opts.source === 'git' ? project.branch : null, commitSha: opts.commitSha, commitMessage: opts.commitMessage,
         },
@@ -153,7 +155,7 @@ async function startDeployment(project: any, environment: Env, opts: { source: '
         await deployer('POST', '/jobs/deploy', {
             deploymentId: dep.id, environment, project: jobProject(project),
             env: await envFor(project.id, environment), hostnames: await hostnamesFor(project.id, environment),
-            services: await servicesFor(project.id, environment),
+            services: await servicesFor(project.id, environment), inject,
             source: opts.source === 'git'
                 ? { type: 'git', url: project.repoUrl, branch: project.branch, token: project.gitToken ? decryptCredential(project.gitToken) : undefined }
                 : { type: 'zip' },
@@ -220,7 +222,7 @@ router.get('/projects/:id', protect, requireDeploy, async (req: AuthRequest, res
                 domains: { orderBy: [{ environment: 'asc' }, { isDefault: 'desc' }] },
                 envVars: { select: { id: true, environment: true, key: true } },
                 services: { select: { id: true, environment: true, kind: true, createdAt: true } },
-                deployments: { orderBy: { createdAt: 'desc' }, take: 50, select: { id: true, environment: true, status: true, source: true, trigger: true, branch: true, commitSha: true, commitMessage: true, error: true, active: true, durationMs: true, createdAt: true, finishedAt: true, fromDeploymentId: true } },
+                deployments: { orderBy: { createdAt: 'desc' }, take: 50, select: { id: true, environment: true, status: true, source: true, trigger: true, branch: true, commitSha: true, commitMessage: true, error: true, active: true, durationMs: true, createdAt: true, finishedAt: true, fromDeploymentId: true, injected: true } },
             },
         });
         if (!p) return res.status(404).json({ message: 'Project not found' });
@@ -528,14 +530,15 @@ router.post('/deployments/:id/rollback', protect, requireDeploy, async (req: Aut
         const from = await prisma.deployment.findUnique({ where: { id: String(req.params.id) }, include: { project: true } });
         if (!from || from.status === 'failed' || !['ready', 'superseded'].includes(from.status)) return res.status(400).json({ message: 'Only successful deployments can be restored' });
         const env = from.environment as Env;
+        const inject = await injectionFor(from.projectId);
         const dep = await prisma.deployment.create({
-            data: { projectId: from.projectId, environment: env, source: 'rollback', trigger: 'rollback', fromDeploymentId: from.id, branch: from.branch, commitSha: from.commitSha, commitMessage: from.commitMessage, createdById: req.user.id },
+            data: { injected: !!inject, projectId: from.projectId, environment: env, source: 'rollback', trigger: 'rollback', fromDeploymentId: from.id, branch: from.branch, commitSha: from.commitSha, commitMessage: from.commitMessage, createdById: req.user.id },
         });
         try {
             await deployer('POST', '/jobs/activate', {
                 deploymentId: dep.id, fromDeploymentId: from.id, environment: env, project: jobProject(from.project),
                 env: await envFor(from.projectId, env), hostnames: await hostnamesFor(from.projectId, env),
-                services: await servicesFor(from.projectId, env),
+                services: await servicesFor(from.projectId, env), inject,
             });
         } catch (e: any) {
             await prisma.deployment.update({ where: { id: dep.id }, data: { status: 'failed', error: e.message, finishedAt: new Date() } });

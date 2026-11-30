@@ -4,11 +4,12 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import axios from "axios";
-import { Rocket, Plus, GitBranch, Globe, Loader2, AlertTriangle, Upload, Database, Box } from "lucide-react";
+import { Rocket, Plus, GitBranch, Globe, Loader2, AlertTriangle, Upload, Database, Box, ExternalLink, Terminal, Settings as SettingsIcon, Copy } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { API, RUNTIME_LABEL, SERVICE_INFO, STATUS, ServiceKind, defaultVersion, isServer, rel } from "@/lib/deploy";
 import { NewProjectModal } from "@/components/deploy/NewProjectModal";
+import { useContextMenu } from "@/components/ui/ContextMenu";
 import { cn } from "@/lib/utils";
 
 export default function DeploymentsPage() {
@@ -18,6 +19,21 @@ export default function DeploymentsPage() {
     const [status, setStatus] = useState<any>(null);
     const [open, setOpen] = useState(false);
     const [error, setError] = useState("");
+    const menu = useContextMenu();
+    const projectMenu = (e: React.MouseEvent, p: any) => {
+        const prod = p.domains?.find((d: any) => d.environment === "production" && d.verified);
+        const go = (tab: string) => router.push(`/dashboard/deployments/${p.id}#${tab}`);
+        menu.open(e, [
+            { label: "Abrir proyecto", icon: ExternalLink, onSelect: () => router.push(`/dashboard/deployments/${p.id}`) },
+            { label: "Visitar sitio", icon: Globe, onSelect: () => prod && window.open(`https://${prod.hostname}`, "_blank"), disabled: !prod },
+            { type: "separator" },
+            ...(p.repoUrl ? [{ label: "Desplegar ahora", icon: Rocket, onSelect: () => axios.post(`${API}/api/deploy/projects/${p.id}/deployments`, { environment: "production" }, { withCredentials: true }).then(() => go("deployments")).catch(() => {}) }] : []),
+            { label: "Logs", icon: Terminal, onSelect: () => go("logs") },
+            { label: "Ajustes", icon: SettingsIcon, onSelect: () => go("settings") },
+            { type: "separator" },
+            { label: "Copiar URL", icon: Copy, onSelect: () => prod && navigator.clipboard.writeText(`https://${prod.hostname}`), disabled: !prod },
+        ], p.name);
+    };
 
     const load = () => axios.get(`${API}/api/deploy/projects`, { withCredentials: true })
         .then(r => setProjects(r.data))
@@ -64,7 +80,7 @@ export default function DeploymentsPage() {
                         const prod = p.domains.find((d: any) => d.environment === "production" && d.verified);
                         const live = p.active?.some((a: any) => a.environment === "production");
                         return (
-                            <Link key={p.id} href={`/dashboard/deployments/${p.id}`}
+                            <Link key={p.id} href={`/dashboard/deployments/${p.id}`} onContextMenu={e => projectMenu(e, p)}
                                 className="group rounded-xl border border-border bg-background p-5 hover:border-foreground/20 hover:shadow-sm transition-[border-color,box-shadow]">
                                 <div className="flex items-start justify-between gap-3">
                                     <div className="min-w-0">
@@ -98,6 +114,7 @@ export default function DeploymentsPage() {
                 </div>
             )}
 
+            {menu.element}
             <NewProjectModal open={open} onClose={() => setOpen(false)} onCreated={(id) => router.push(`/dashboard/deployments/${id}`)} baseDomain={status?.baseDomain || "shakes.es"} />
         </div>
     );

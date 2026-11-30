@@ -60,13 +60,13 @@ async function ensureImage(image) {
     catch (e) { if (e.status === 404) await pull(image); else throw e; }
 }
 
-async function ensureNetwork(name, subnet, internal = false) {
+async function ensureNetwork(name, subnet, internal = false, ipRange) {
     try { return await request('GET', `/networks/${name}`); }
     catch (e) {
         if (e.status !== 404) throw e;
         return request('POST', '/networks/create', {
             Name: name, Driver: 'bridge', Internal: internal,
-            IPAM: { Config: [{ Subnet: subnet }] },
+            IPAM: { Config: [{ Subnet: subnet, ...(ipRange ? { IPRange: ipRange } : {}) }] },
             Labels: { 'shakes.managed': 'true' },
             Options: { 'com.docker.network.bridge.enable_icc': 'true' },
         });

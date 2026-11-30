@@ -47,6 +47,38 @@ RB=$(C -X POST $API/api/deploy/deployments/$DV1/rollback | j "['id']"); check "r
 has "v1 served again (no rebuild)" "$(site $HOST1)" "SHAKES deploy v1"
 check "only one container for the env" "$(docker ps --filter label=shakes.project=$P1 --filter label=shakes.env=production -q | wc -l)" "1"
 
+echo "== 1b. Site plugins: injection proxy, loader, analytics, announcement, uptime"
+PJ='Content-Type: application/json'
+C -o /dev/null -X PUT $API/api/deploy/projects/$P1/plugins/analytics -H "$PJ" -d '{"enabled":true}'
+check "announcement needs text" "$(C -o /dev/null -w '%{http_code}' -X PUT $API/api/deploy/projects/$P1/plugins/announcement -H "$PJ" -d '{"enabled":true,"config":{"text":""}}')" "400"
+C -o /dev/null -X PUT $API/api/deploy/projects/$P1/plugins/announcement -H "$PJ" -d '{"enabled":true,"config":{"text":"E2E announcement","tone":"dark"}}'
+C -o /dev/null -X PUT $API/api/deploy/projects/$P1/plugins/uptime -H "$PJ" -d '{"enabled":true,"config":{"intervalMin":1}}'
+check "redeploy needed to add the proxy" "$(C $API/api/deploy/projects/$P1/plugins | j "['needsRedeploy']")" "True"
+ACT=$(C $API/api/deploy/projects/$P1 | python3 -c "import sys,json;print([d['id'] for d in json.load(sys.stdin)['deployments'] if d['active'] and d['environment']=='production'][0])")
+RP=$(C -X POST $API/api/deploy/deployments/$ACT/rollback | j "['id']"); check "re-activated with plugins" "$(wait_dep $RP)" "ready"
+check "no redeploy pending" "$(C $API/api/deploy/projects/$P1/plugins | j "['needsRedeploy']")" "False"
+has "loader injected into HTML" "$(site $HOST1)" "/api/deploy/p/$P1.js"
+has "page content intact" "$(site $HOST1)" "SHAKES deploy v1"
+EDGE=$(docker ps --filter label=shakes.project=$P1 --filter label=shakes.role=edge -q | head -1)
+APPC=$(docker ps --filter label=shakes.project=$P1 --filter label=shakes.role=app -q | head -1)
+check "edge proxy running" "$(docker inspect -f '{{.State.Running}}' $EDGE)" "true"
+check "app shares the edge network" "$(docker inspect -f '{{.HostConfig.NetworkMode}}' $APPC)" "container:$(docker inspect -f '{{.Id}}' $EDGE)"
+check "edge runs unprivileged" "$(docker exec $EDGE id -u)" "1000"
+LJS=$(curl -s $R $API/api/deploy/p/$P1.js)
+has "loader carries the announcement" "$LJS" "E2E announcement"
+has "loader carries analytics" "$LJS" "/collect/"
+UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
+check "page view accepted" "$(curl -s $R -o /dev/null -w '%{http_code}' -X POST $API/api/deploy/collect/$P1 -H "Origin: https://$HOST1" -H "User-Agent: $UA" -H 'Content-Type: text/plain' -d '{"p":"/e2e?secret=1","r":"news.example.com","w":1280}')" "204"
+curl -s $R -o /dev/null -X POST $API/api/deploy/collect/$P1 -H "Origin: https://evil.example.com" -H "User-Agent: $UA" -d '{"p":"/forged"}'
+curl -s $R -o /dev/null -X POST $API/api/deploy/collect/$P1 -H "Origin: https://$HOST1" -H "User-Agent: Googlebot/2.1" -d '{"p":"/bot"}'
+AN=$(C "$API/api/deploy/projects/$P1/analytics?days=1")
+check "one view counted (forged origin and bots ignored)" "$(echo "$AN" | j "['totals']['views']")" "1"
+check "query string stripped" "$(echo "$AN" | j "['pages'][0]['key']")" "/e2e"
+check "referrer host recorded" "$(echo "$AN" | j "['referrers'][0]['key']")" "news.example.com"
+UP=""; for i in $(seq 1 40); do UP=$(C "$API/api/deploy/projects/$P1/uptime?hours=1" | j "['count']" 2>/dev/null); [ "${UP:-0}" -ge 1 ] 2>/dev/null && break; sleep 3; done
+check "uptime probe recorded" "$( [ "${UP:-0}" -ge 1 ] && echo yes || echo no)" "yes"
+check "uptime probe is up" "$(C "$API/api/deploy/projects/$P1/uptime?hours=1" | j "['last']['ok']")" "True"
+
 echo "== 2. Vite SPA from ZIP (npm install + build in sandbox)"
 P2=$(mkproj '{"name":"e2e vite","slug":"e2e-vite","runtime":"spa","installCommand":"npm install","buildCommand":"npm run build","outputDir":"dist"}')
 DVT=$(zipdeploy $P2 $D/vite.zip); check "vite build deployed" "$(wait_dep $DVT)" "ready"
@@ -127,6 +159,7 @@ for P in $P1 $P2 $P3 $P4; do C -o /dev/null -X DELETE $API/api/deploy/projects/$
 sleep 3
 # Only this run's projects: real user projects may be deployed on the same host
 check "no e2e containers left" "$(docker ps -a --filter label=shakes.role=app --format '{{.Names}}' | grep -c '^shakes-e2e-')" "0"
+check "no e2e edge proxies left" "$(docker ps -a --filter label=shakes.role=edge --format "{{.Names}}" | grep -c "^shakes-e2e-")" "0"
 check "no e2e volumes left" "$(docker volume ls --filter label=shakes.project=$P4 -q | wc -l)" "0"
 check "no e2e networks left" "$(docker network ls --filter label=shakes.project=$P4 -q | wc -l)" "0"
 check "no e2e Caddy sites left" "$(for P in $P1 $P2 $P3 $P4; do ls /etc/caddy/shakes.d/$P-*.caddy 2>/dev/null; done | wc -l)" "0"

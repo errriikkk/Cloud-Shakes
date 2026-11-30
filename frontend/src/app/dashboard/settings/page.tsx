@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
-import { Settings, User, Lock, Camera, Save, X, Loader2, Globe, Shield, Users, Database, ServerCog, RotateCcw, Bell, BellOff, KeyRound, Upload } from "lucide-react";
+import { Settings, User, Lock, Camera, Save, X, Loader2, Globe, Shield, Users, Database, ServerCog, RotateCcw, Bell, BellOff, KeyRound, Upload, AlertTriangle } from "lucide-react";
 import { useNotifications } from "@/hooks/useNotifications";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -1338,7 +1338,7 @@ export default function SettingsPage() {
                                             <Input type="password" placeholder="Leave blank to keep existing" value={backupForm.sshPassword} onChange={e => setBackupForm(f => ({...f, sshPassword: e.target.value}))} className="rounded-xl" />
                                         </div>
                                     </div>
-                                    <p className="text-xs text-amber-600 dark:text-amber-400 font-medium">⚠ SSH host fingerprint is validated to prevent MITM attacks. Credentials encrypted with AES-256-GCM.</p>
+                                    <p className="text-xs text-amber-600 dark:text-amber-400 font-medium"><AlertTriangle className="w-3.5 h-3.5 inline -mt-0.5 mr-1" />SSH host fingerprint is validated to prevent MITM attacks. Credentials encrypted with AES-256-GCM.</p>
                                 </div>
                             )}
 

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import axios from "axios";
-import { FileText, Plus, Search, Star, Trash2, LayoutGrid, List, Users, MessageSquare, Loader2, Upload, X, Clock3 } from "lucide-react";
+import { FileText, Plus, Search, Star, Trash2, LayoutGrid, List, Users, MessageSquare, Loader2, Upload, X, Clock3, Folder, ExternalLink, Copy, FolderInput, Download } from "lucide-react";
 import { API_ENDPOINTS } from "@/lib/api";
 import { PermissionGuard } from "@/components/PermissionGuard";
 import { ConfirmModal } from "@/components/ConfirmModal";
@@ -13,11 +13,15 @@ import { usePermission } from "@/hooks/usePermission";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { DOC_TEMPLATES, coverStyle } from "@/lib/docTemplates";
 import { cn } from "@/lib/utils";
+import { DocIcon } from "@/lib/docIcons";
+import { isSdocFile, parseSdoc, buildSdoc, SDOC_MIME } from "@/lib/sdoc";
+import { useContextMenu, type MenuItem } from "@/components/ui/ContextMenu";
+import { FolderPicker } from "@/components/drive/FolderPicker";
 
 type Person = { id: string; username: string; displayName?: string } | null;
 type DocItem = {
   id: string; title: string; icon: string | null; coverUrl: string | null; tags: string[]; starred: boolean;
-  createdAt: string; updatedAt: string; owner?: Person; lastModifiedBy?: Person; mine: boolean;
+  createdAt: string; updatedAt: string; owner?: Person; lastModifiedBy?: Person; mine: boolean; folder?: { id: string; name: string } | null;
   commentsCount: number; suggestionsCount: number; excerpt: string; words: number;
 };
 type Filter = "all" | "starred" | "mine" | "shared";
@@ -47,6 +51,8 @@ export default function DocumentsPage() {
   const [toDelete, setToDelete] = useState<DocItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const importRef = useRef<HTMLInputElement>(null);
+  const menu = useContextMenu();
+  const [moving, setMoving] = useState<DocItem | null>(null);
 
   useDocumentTitle("Documentos");
   useEffect(() => { const v = localStorage.getItem("docs:view"); if (v === "list" || v === "grid") setView(v); }, []);
@@ -82,6 +88,14 @@ export default function DocumentsPage() {
   const importFile = useCallback(async (file: File) => {
     if (file.size > 5 * 1024 * 1024) { setError("Archivo demasiado grande (máx. 5 MB)"); return; }
     setCreating("import");
+    if (isSdocFile(file)) {
+      try {
+        const sdoc = parseSdoc(await file.text());
+        const { data } = await axios.post(`${API_ENDPOINTS.DOCUMENTS.BASE}/import`, { sdoc }, { withCredentials: true });
+        if (data?.id) router.push(`/dashboard/documents/${data.id}`);
+      } catch (e: any) { setError(e?.response?.data?.message || e?.message || "No se pudo importar"); setCreating(null); }
+      return;
+    }
     try {
       const { markdownToHtml } = await import("@/lib/markdown");
       const md = await file.text();
@@ -125,6 +139,28 @@ export default function DocumentsPage() {
     } finally { setDeleting(false); }
   };
 
+  const duplicate = async (d: DocItem) => {
+    try { await axios.post(`${API_ENDPOINTS.DOCUMENTS.DETAIL(d.id)}/duplicate`, {}, { withCredentials: true }); fetchDocuments(); }
+    catch (e: any) { setError(e?.response?.data?.message || "No se pudo duplicar"); }
+  };
+  const downloadSdoc = async (d: DocItem) => {
+    const { data } = await axios.get(API_ENDPOINTS.DOCUMENTS.DETAIL(d.id), { withCredentials: true });
+    const url = URL.createObjectURL(new Blob([JSON.stringify(buildSdoc(data), null, 2)], { type: SDOC_MIME }));
+    const a = document.createElement("a"); a.href = url; a.download = `${(d.title || "documento").replace(/[\\/:*?"<>|]/g, "_")}.sdoc`; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const docMenu = (d: DocItem): MenuItem[] => [
+    { label: "Abrir", icon: ExternalLink, onSelect: () => router.push(`/dashboard/documents/${d.id}`) },
+    { label: "Abrir en otra pestaña", icon: ExternalLink, onSelect: () => window.open(`/dashboard/documents/${d.id}`, "_blank") },
+    { type: "separator" },
+    { label: d.starred ? "Quitar de favoritos" : "Añadir a favoritos", icon: Star, onSelect: () => toggleStar(d) },
+    { label: d.folder ? "Mover a otra carpeta…" : "Guardar en una carpeta…", icon: FolderInput, onSelect: () => setMoving(d), disabled: !d.mine },
+    { label: "Duplicar", icon: Copy, onSelect: () => duplicate(d), disabled: !canCreateDocuments() },
+    { label: "Descargar .sdoc", icon: Download, onSelect: () => downloadSdoc(d) },
+    { type: "separator" },
+    { label: "Eliminar", icon: Trash2, danger: true, onSelect: () => setToDelete(d), disabled: !d.mine || !canDeleteDocuments() },
+  ];
+
   const allTags = useMemo(() => {
     const m = new Map<string, number>();
     documents.forEach(d => d.tags.forEach(t => m.set(t, (m.get(t) || 0) + 1)));
@@ -166,7 +202,7 @@ export default function DocumentsPage() {
               </button>
             </div>
           )}
-          <input ref={importRef} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" className="hidden"
+          <input ref={importRef} type="file" accept=".sdoc,.md,.markdown,.txt,text/markdown,text/plain" className="hidden"
             onChange={e => { const f = e.target.files?.[0]; if (f) importFile(f); e.target.value = ""; }} />
         </div>
 
@@ -177,7 +213,7 @@ export default function DocumentsPage() {
               <button key={t.id} onClick={() => create(t.id)} disabled={!!creating}
                 className="group text-left rounded-xl border border-border/60 bg-card px-3 py-2.5 hover:border-primary/40 hover:bg-muted/40 transition disabled:opacity-60">
                 <div className="flex items-center gap-2">
-                  <span className="text-lg leading-none">{creating === t.id ? <Loader2 className="w-4 h-4 animate-spin" /> : t.icon}</span>
+                  {creating === t.id ? <span className="w-6 h-6 flex items-center justify-center"><Loader2 className="w-4 h-4 animate-spin" /></span> : <DocIcon value={t.icon} size="sm" />}
                   <span className="text-sm font-medium truncate">{t.name}</span>
                 </div>
                 <p className="text-[11px] text-muted-foreground mt-1 line-clamp-1">{t.description}</p>
@@ -226,8 +262,8 @@ export default function DocumentsPage() {
             <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground mb-2 flex items-center gap-1.5"><Clock3 className="w-3.5 h-3.5" /> Recientes</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
               {recent.map(d => (
-                <Link key={d.id} href={`/dashboard/documents/${d.id}`} className="flex items-center gap-2.5 rounded-xl border border-border/60 bg-card px-3 py-2.5 hover:bg-muted/40 transition">
-                  <span className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center text-base shrink-0">{d.icon || <FileText className="w-4 h-4 text-muted-foreground" />}</span>
+                <Link key={d.id} href={`/dashboard/documents/${d.id}`} onContextMenu={e => menu.open(e, docMenu(d), d.title)} className="flex items-center gap-2.5 rounded-xl border border-border/60 bg-card px-3 py-2.5 hover:bg-muted/40 transition">
+                  <DocIcon value={d.icon} />
                   <span className="min-w-0">
                     <span className="block text-sm font-medium truncate">{d.title || "Sin título"}</span>
                     <span className="block text-[11px] text-muted-foreground">{ago(d.updatedAt)}</span>
@@ -254,19 +290,18 @@ export default function DocumentsPage() {
             {recent.length > 0 && visible.length > 6 && <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground mb-2">Todos</h2>}
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
               {visible.map(d => {
-                const cover = coverStyle(d.coverUrl);
+                const cover = coverStyle(d.coverUrl, (d as any).settings?.coverY ?? 50);
                 return (
-                  <div key={d.id} className="group relative rounded-xl border border-border/60 bg-card overflow-hidden hover:shadow-md hover:border-border transition">
+                  <div key={d.id} onContextMenu={e => menu.open(e, docMenu(d), d.title)} className="group relative rounded-xl border border-border/60 bg-card overflow-hidden hover:shadow-md hover:border-border transition">
                     <Link href={`/dashboard/documents/${d.id}`} className="block">
                       <div className="h-14 bg-muted/50" style={cover || undefined} />
                       <div className="px-4 pb-4">
-                        <div className="-mt-5 w-10 h-10 rounded-xl bg-card border border-border/60 flex items-center justify-center text-xl shadow-sm">
-                          {d.icon || <FileText className="w-4 h-4 text-muted-foreground" />}
-                        </div>
+                        <div className="-mt-5 w-fit rounded-xl bg-card p-0.5 shadow-sm"><DocIcon value={d.icon} size="lg" /></div>
                         <p className="mt-2 font-semibold truncate">{d.title || "Sin título"}</p>
                         <p className="text-xs text-muted-foreground line-clamp-2 min-h-[2rem] mt-0.5">{d.excerpt || "Documento vacío"}</p>
                         <div className="mt-3 flex items-center gap-2 text-[11px] text-muted-foreground">
                           <span>{ago(d.updatedAt)}</span>
+                          {d.folder && <span className="inline-flex items-center gap-1 truncate max-w-[8rem]"><Folder className="w-3 h-3" /> {d.folder.name}</span>}
                           {!d.mine && <span className="inline-flex items-center gap-1"><Users className="w-3 h-3" /> {who(d.owner)}</span>}
                           {d.commentsCount > 0 && <span className="inline-flex items-center gap-1"><MessageSquare className="w-3 h-3" /> {d.commentsCount}</span>}
                           <span className="ml-auto tabular-nums">{d.words} palabras</span>
@@ -285,9 +320,9 @@ export default function DocumentsPage() {
         ) : (
           <div className="rounded-xl border border-border/60 bg-card divide-y divide-border/60">
             {visible.map(d => (
-              <div key={d.id} className="group flex items-center gap-3 px-3 py-2 hover:bg-muted/40">
+              <div key={d.id} onContextMenu={e => menu.open(e, docMenu(d), d.title)} className="group flex items-center gap-3 px-3 py-2 hover:bg-muted/40">
                 <Link href={`/dashboard/documents/${d.id}`} className="flex items-center gap-3 min-w-0 flex-1">
-                  <span className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center text-base shrink-0">{d.icon || <FileText className="w-4 h-4 text-muted-foreground" />}</span>
+                  <DocIcon value={d.icon} />
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-medium truncate">{d.title || "Sin título"}</span>
                     <span className="block text-xs text-muted-foreground truncate">{d.excerpt || "Documento vacío"}</span>
@@ -308,13 +343,16 @@ export default function DocumentsPage() {
           {templates.map(t => (
             <button key={t.id} onClick={() => { setTemplatesOpen(false); create(t.id); }} disabled={!!creating}
               className="flex items-start gap-3 text-left rounded-xl border border-border/60 p-3 hover:border-primary/40 hover:bg-muted/40 transition">
-              <span className="text-2xl leading-none">{t.icon}</span>
+              <DocIcon value={t.icon} size="lg" />
               <span><span className="block text-sm font-medium">{t.name}</span><span className="block text-xs text-muted-foreground mt-0.5">{t.description}</span></span>
             </button>
           ))}
         </div>
       </Modal>
 
+      {menu.element}
+      <FolderPicker open={!!moving} onClose={() => setMoving(null)} title={`Guardar «${moving?.title || ""}» en una carpeta`} allowNone currentId={moving?.folder?.id || null}
+        onPick={async id => { await axios.put(API_ENDPOINTS.DOCUMENTS.DETAIL(moving!.id), { folderId: id }, { withCredentials: true }); fetchDocuments(); }} />
       <ConfirmModal
         isOpen={!!toDelete}
         onClose={() => !deleting && setToDelete(null)}

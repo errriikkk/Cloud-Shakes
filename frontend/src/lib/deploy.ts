@@ -77,14 +77,19 @@ export const rel = (iso?: string | null) => {
 
 export const secs = (ms?: number | null) => (ms ? (ms < 60000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`) : "");
 
-/** Build log → steps (lines starting with ▶ open a step; ✓ closes it; ✗ marks the failure). */
+/** Log line markers written by the deployer ("==> step", "[ok] …", "[error] …"; older logs used symbols). */
+export const isStepLine = (l: string) => l.startsWith("==> ") || l.startsWith("▶ ");
+export const isOkLine = (l: string) => l.startsWith("[ok]") || l.startsWith("✓");
+export const isErrorLine = (l: string) => l.startsWith("[error]") || l.startsWith("✗");
+
+/** Build log -> steps: a step line opens a step, an error line marks it failed. */
 export function buildSteps(log: string, status: string) {
     const steps: { title: string; state: "done" | "running" | "failed"; lines: number }[] = [];
     for (const line of (log || "").split("\n")) {
-        if (line.startsWith("▶ ")) {
+        if (isStepLine(line)) {
             if (steps.length && steps[steps.length - 1].state === "running") steps[steps.length - 1].state = "done";
-            steps.push({ title: line.slice(2).replace(/\s*\(.*$/, "").slice(0, 90), state: "running", lines: 0 });
-        } else if (line.startsWith("✗") && steps.length) steps[steps.length - 1].state = "failed";
+            steps.push({ title: line.replace(/^(==> |▶ )/, "").replace(/\s*\(.*$/, "").slice(0, 90), state: "running", lines: 0 });
+        } else if (isErrorLine(line) && steps.length) steps[steps.length - 1].state = "failed";
         else if (steps.length) steps[steps.length - 1].lines++;
     }
     if (steps.length && steps[steps.length - 1].state === "running" && !isBusy(status)) steps[steps.length - 1].state = status === "failed" ? "failed" : "done";

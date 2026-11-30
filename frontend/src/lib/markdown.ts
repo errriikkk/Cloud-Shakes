@@ -29,7 +29,7 @@ function block(n: Node, indent = ""): string {
         case "heading": return `${"#".repeat(n.attrs?.level || 1)} ${inline(kids)}`;
         case "paragraph": return inline(kids);
         case "blockquote": return kids.map(k => block(k)).join("\n\n").split("\n").map(l => `> ${l}`).join("\n");
-        case "callout": return `> ${n.attrs?.emoji || "💡"} ` + kids.map(k => block(k)).join("\n\n").split("\n").join("\n> ");
+        case "callout": return `> **${({ info: "Nota", success: "Hecho", warning: "Atención", danger: "Importante", neutral: "Nota" } as Record<string, string>)[n.attrs?.tone] || "Nota"}:** ` + kids.map(k => block(k)).join("\n\n").split("\n").join("\n> ");
         case "codeBlock": return "```" + (n.attrs?.language || "") + "\n" + kids.map(k => k.text || "").join("") + "\n```";
         case "horizontalRule": return "---";
         case "image": return `![${n.attrs?.alt || ""}](${n.attrs?.src || ""})`;

@@ -17,11 +17,13 @@ import { cn } from "@/lib/utils";
 import { Badge, BuildLogModal, ENV_LABEL, Meter, Sparkline, cardCls } from "@/components/deploy/ui";
 import { ServicesPanel } from "@/components/deploy/ServicesPanel";
 import { ProjectSettings } from "@/components/deploy/ProjectSettings";
+import { PluginsPanel } from "@/components/deploy/PluginsPanel";
+import { AnalyticsPanel } from "@/components/deploy/AnalyticsPanel";
 
-type Tab = "overview" | "deployments" | "services" | "logs" | "settings";
+type Tab = "overview" | "deployments" | "analytics" | "services" | "plugins" | "logs" | "settings";
 const TABS: { id: Tab; label: string }[] = [
-    { id: "overview", label: "Resumen" }, { id: "deployments", label: "Despliegues" }, { id: "services", label: "Servicios" },
-    { id: "logs", label: "Logs" }, { id: "settings", label: "Ajustes" },
+    { id: "overview", label: "Resumen" }, { id: "deployments", label: "Despliegues" }, { id: "analytics", label: "Estadísticas" },
+    { id: "services", label: "Servicios" }, { id: "plugins", label: "Plugins" }, { id: "logs", label: "Logs" }, { id: "settings", label: "Ajustes" },
 ];
 type Sample = { t: number; cpu: number; mem: number; rx: number; tx: number };
 
@@ -174,7 +176,9 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
 
             {tab === "overview" && <Overview p={p} runtime={runtime} history={history} onLogs={() => go("logs")} onBuild={setLogFor} onServices={() => go("services")} reload={load} />}
             {tab === "deployments" && <DeploymentList p={p} onBuild={setLogFor} onRollback={rollback} />}
+            {tab === "analytics" && <AnalyticsPanel project={p} onOpenPlugins={() => go("plugins")} />}
             {tab === "services" && <ServicesPanel project={p} onChanged={load} />}
+            {tab === "plugins" && <PluginsPanel project={p} onChanged={load} />}
             {tab === "logs" && <RuntimeLogs p={p} />}
             {tab === "settings" && <ProjectSettings project={p} reload={load} onDeleted={() => router.push("/dashboard/deployments")} />}
 

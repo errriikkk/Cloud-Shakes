@@ -49,4 +49,4 @@ Module.prototype.require = function(this: any, id: string) {
   return originalRequire.apply(this, [id]);
 };
 
-console.log('✅ Shakes SDK Shim registered in host process');
+console.log('Shakes SDK Shim registered in host process');

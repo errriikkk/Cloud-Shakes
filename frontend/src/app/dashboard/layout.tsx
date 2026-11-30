@@ -20,6 +20,10 @@ import { API_ENDPOINTS } from "@/lib/api";
 import { CommandPalette } from "@/components/CommandPalette";
 import { BrandMark } from "@/components/brand/Logo";
 import { visibleSections, isActive } from "@/lib/navigation";
+import { useSidebarLayout, applyLayout, moveItem } from "@/lib/sidebarLayout";
+import { SidebarCustomizer } from "@/components/SidebarCustomizer";
+import { useContextMenu } from "@/components/ui/ContextMenu";
+import { Pin as PinIcon, PinOff, EyeOff, ExternalLink as ExternalLinkIcon, ChevronUp as ChevronUpIcon, ChevronDown as ChevronDownIcon, SlidersHorizontal } from "lucide-react";
 import { PwaInstallPrompt } from "@/components/PwaInstallPrompt";
 import { NotificationPanel } from "@/components/NotificationPanel";
 import { UploadProgress } from "@/components/UploadProgress";
@@ -79,8 +83,25 @@ function SidebarContent({
     onToggleCollapsed,
 }: SidebarContentProps) {
     const pathname = usePathname();
-    const sections = visibleSections(user);
+    const base = visibleSections(user);
+    const { layout, save, update, reset } = useSidebarLayout(user?.id);
+    const sections = applyLayout(base, layout);
+    const menu = useContextMenu();
+    const [customizing, setCustomizing] = useState(false);
     const close = () => setMobileSidebarOpen(false);
+    const itemMenu = (e: React.MouseEvent, href: string, label: string) => {
+        const pinned = layout.pinned.includes(href);
+        menu.open(e, [
+            { label: "Abrir en una pestaña nueva", icon: ExternalLinkIcon, onSelect: () => window.open(href, "_blank") },
+            { type: "separator" },
+            { label: pinned ? "Desfijar" : "Fijar arriba", icon: pinned ? PinOff : PinIcon, onSelect: () => update(l => ({ ...l, pinned: pinned ? l.pinned.filter(h => h !== href) : [...l.pinned, href] })) },
+            { label: "Subir", icon: ChevronUpIcon, onSelect: () => save(moveItem(layout, sections, href, -1)) },
+            { label: "Bajar", icon: ChevronDownIcon, onSelect: () => save(moveItem(layout, sections, href, 1)) },
+            { label: "Ocultar de la barra", icon: EyeOff, onSelect: () => update(l => ({ ...l, hidden: [...l.hidden, href] })), disabled: href === "/dashboard/settings" },
+            { type: "separator" },
+            { label: "Personalizar barra lateral…", icon: SlidersHorizontal, onSelect: () => setCustomizing(true) },
+        ], label);
+    };
 
     return (
         <div className="flex flex-col h-full">
@@ -137,6 +158,7 @@ function SidebarContent({
                                         <Link
                                             href={item.href}
                                             onClick={close}
+                                            onContextMenu={(e) => itemMenu(e, item.href, item.label)}
                                             title={collapsed ? item.label : undefined}
                                             aria-current={active ? "page" : undefined}
                                             className={cn(
@@ -168,6 +190,13 @@ function SidebarContent({
                         </ul>
                     </div>
                 ))}
+
+                <button onClick={() => setCustomizing(true)} title="Personalizar barra lateral"
+                    className={cn("mt-4 flex items-center gap-2 h-8 rounded-md text-[12.5px] text-muted-foreground/80 hover:text-foreground hover:bg-muted/60 w-full", collapsed ? "justify-center" : "px-2.5")}>
+                    <SlidersHorizontal className="w-3.5 h-3.5" />{!collapsed && "Personalizar"}
+                </button>
+                {menu.element}
+                <SidebarCustomizer open={customizing} onClose={() => setCustomizing(false)} sections={base} layout={layout} save={save} reset={reset} />
 
                 {!collapsed && pluginSidebarWidgets.length > 0 && (
                     <div className="mt-4 space-y-2 px-1">

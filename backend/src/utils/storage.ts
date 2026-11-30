@@ -26,7 +26,7 @@ export const initStorage = async () => {
         const exists = await minioClient.bucketExists(BUCKET_NAME);
         if (!exists) {
             await minioClient.makeBucket(BUCKET_NAME, 'us-east-1');
-            console.log(`✅ Bucket ${BUCKET_NAME} created.`);
+            console.log(`Bucket ${BUCKET_NAME} created.`);
         }
 
         // Enforce private-only bucket policy — deny all public access
@@ -50,10 +50,10 @@ export const initStorage = async () => {
 
         try {
             await minioClient.setBucketPolicy(BUCKET_NAME, privateBucketPolicy);
-            console.log(`🔒 Bucket ${BUCKET_NAME} set to private-only.`);
+            console.log(`Bucket ${BUCKET_NAME} set to private-only.`);
         } catch (policyErr) {
             // Some MinIO versions handle policies differently — log but don't crash
-            console.warn('⚠️ Could not set bucket policy (this is often fine):', (policyErr as Error).message);
+            console.warn('Could not set bucket policy (this is often fine):', (policyErr as Error).message);
         }
 
     } catch (err) {

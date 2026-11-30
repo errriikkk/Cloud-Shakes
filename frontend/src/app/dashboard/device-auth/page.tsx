@@ -2,6 +2,7 @@
 
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useState, Suspense } from 'react';
+import { AlertTriangle, CheckCircle2, Clock, Ban, XCircle, Check, X } from 'lucide-react';
 
 type Status = 'idle' | 'loading' | 'success' | 'denied' | 'error' | 'invalid';
 
@@ -48,7 +49,7 @@ function DeviceAuthContent() {
         return (
             <div style={styles.container}>
                 <div style={styles.card}>
-                    <div style={styles.icon}>⚠️</div>
+                    <div style={styles.icon}><AlertTriangle size={40} /></div>
                     <h1 style={styles.title}>Código inválido</h1>
                     <p style={styles.subtitle}>No se encontró ningún código de dispositivo en la URL.</p>
                     <button style={styles.btnPrimary} onClick={() => router.push('/dashboard')}>
@@ -97,10 +98,10 @@ function DeviceAuthContent() {
                         </div>
                         <div style={styles.btnRow}>
                             <button style={styles.btnDanger} onClick={() => handleAction('deny')}>
-                                ❌ Denegar
+                                <X size={16} style={{ verticalAlign: 'middle', marginRight: 6 }} />Denegar
                             </button>
                             <button style={styles.btnPrimary} onClick={() => handleAction('approve')}>
-                                ✅ Autorizar Dispositivo
+                                <Check size={16} style={{ verticalAlign: 'middle', marginRight: 6 }} />Autorizar dispositivo
                             </button>
                         </div>
                     </>
@@ -108,7 +109,7 @@ function DeviceAuthContent() {
 
                 {status === 'loading' && (
                     <>
-                        <div style={styles.icon}>⏳</div>
+                        <div style={styles.icon}><Clock size={40} /></div>
                         <h1 style={styles.title}>Procesando...</h1>
                         <p style={styles.subtitle}>Un momento, estamos procesando tu solicitud.</p>
                     </>
@@ -116,7 +117,7 @@ function DeviceAuthContent() {
 
                 {status === 'success' && (
                     <>
-                        <div style={styles.icon}>✅</div>
+                        <div style={styles.icon}><CheckCircle2 size={40} /></div>
                         <h1 style={styles.title}>¡Autorizado!</h1>
                         <p style={styles.subtitle}>{message}</p>
                         <button style={styles.btnPrimary} onClick={() => router.push('/dashboard')}>
@@ -127,7 +128,7 @@ function DeviceAuthContent() {
 
                 {status === 'denied' && (
                     <>
-                        <div style={styles.icon}>🚫</div>
+                        <div style={styles.icon}><Ban size={40} /></div>
                         <h1 style={styles.title}>Acceso Denegado</h1>
                         <p style={styles.subtitle}>{message}</p>
                         <button style={styles.btnPrimary} onClick={() => router.push('/dashboard')}>
@@ -138,7 +139,7 @@ function DeviceAuthContent() {
 
                 {(status === 'error' || status === 'invalid') && (
                     <>
-                        <div style={styles.icon}>❌</div>
+                        <div style={styles.icon}><XCircle size={40} /></div>
                         <h1 style={styles.title}>Error</h1>
                         <p style={styles.subtitle}>{message}</p>
                         <button style={styles.btnPrimary} onClick={() => setStatus('idle')}>

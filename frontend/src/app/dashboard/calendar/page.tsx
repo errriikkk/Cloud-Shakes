@@ -51,6 +51,8 @@ import { PermissionGuard } from "@/components/PermissionGuard";
 import { usePermission } from "@/hooks/usePermission";
 import { useAuth } from "@/context/AuthContext";
 import { showPermissionDenied } from "@/lib/permissionFeedback";
+import { useContextMenu } from "@/components/ui/ContextMenu";
+import { Pencil as PencilIcon, Trash2 as TrashIcon, CalendarPlus, CalendarRange, CalendarCheck2 } from "lucide-react";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -117,9 +119,10 @@ function getWeekStart(d: Date) {
 }
 
 const MONTHS = [
-    "January","February","March","April","May","June",
-    "July","August","September","October","November","December",
+    "Enero","Febrero","Marzo","Abril","Mayo","Junio",
+    "Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre",
 ];
+const KIND_LABEL: Record<string, string> = { allDay: "Todo el día", meeting: "Reunión", deadline: "Entrega", personal: "Personal" };
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
@@ -405,6 +408,20 @@ export default function CalendarPage() {
         }
     };
 
+    const menu = useContextMenu();
+    const dayMenu = (e: React.MouseEvent, day: Date) => menu.open(e, [
+        { label: "Nuevo evento este día", icon: CalendarPlus, onSelect: () => tryOpenCreate(day), disabled: !canCreateEvents() },
+        { label: "Ver día", icon: CalendarCheck2, onSelect: () => { setCurrentDate(new Date(day)); setView("day"); } },
+        { label: "Ver semana", icon: CalendarRange, onSelect: () => { setCurrentDate(new Date(day)); setView("week"); } },
+    ], format(day, "EEEE d 'de' MMMM", { locale: dateLocale }));
+    const eventMenu = (e: React.MouseEvent, ev: CalendarEvent) => menu.open(e, [
+        { label: "Ver detalles", icon: CalendarCheck2, onSelect: () => handleEventClick(ev) },
+        { label: "Editar", icon: PencilIcon, onSelect: () => handleOpenEdit(e, ev), disabled: !canEditEvents() },
+        { label: "Ir al día", icon: CalendarRange, onSelect: () => { setCurrentDate(parseISO(ev.startDate)); setView("day"); } },
+        { type: "separator" },
+        { label: "Eliminar", icon: TrashIcon, danger: true, onSelect: () => handleDeleteEvent(ev.id), disabled: !canDeleteEvents() },
+    ], ev.title);
+
     const handleDeleteEvent = async (id: string) => {
         const confirmed = await confirm(t("common.confirm"), t("calendar.confirmDelete"), {
             type: "danger", confirmText: t("common.delete"), cancelText: t("common.cancel"),
@@ -500,7 +517,7 @@ export default function CalendarPage() {
                     </AnimatePresence>
 
                     {/* Top bar */}
-                    <div className="flex items-center gap-3 px-4 py-3 sm:px-5">
+                    <div className="flex flex-wrap items-center gap-2 sm:gap-3 px-4 py-3 sm:px-5">
 
                         {/* Date pill */}
                         <button
@@ -580,8 +597,8 @@ export default function CalendarPage() {
                     </div>
 
                     {/* Search + filters */}
-                    <div className="flex items-center gap-2 px-4 pb-3 sm:px-5">
-                        <div className="relative flex-1 max-w-xs">
+                    <div className="flex items-center gap-2 px-4 pb-3 sm:px-5 overflow-x-auto no-scrollbar">
+                        <div className="relative flex-1 min-w-[180px] max-w-xs">
                             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground/80" />
                             <input
                                 value={q}
@@ -595,7 +612,7 @@ export default function CalendarPage() {
                                 </button>
                             )}
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 shrink-0">
                             {(["all", "mine", "team", "external"] as const).map((f) => (
                                 <FilterChip
                                     key={f}
@@ -605,7 +622,7 @@ export default function CalendarPage() {
                                 />
                             ))}
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 shrink-0 pl-2 border-l border-border">
                             {([
                                 { id: "all", label: "Todos los tipos" },
                                 { id: "meeting", label: "Reuniones" },
@@ -636,7 +653,7 @@ export default function CalendarPage() {
                         {/* ── MAIN CALENDAR ─────────────────────────────── */}
                         <div className="flex-1 min-w-0">
                             {/* Professional summary strip */}
-                            <div className="grid grid-cols-2 xl:grid-cols-4 gap-2 mb-3">
+                            <div className="hidden sm:grid grid-cols-2 xl:grid-cols-4 gap-2 mb-3">
                                 <div className="rounded-xl border border-border bg-background px-3 py-2.5">
                                     <p className="text-[10px] uppercase tracking-widest text-muted-foreground/80 font-semibold">Este mes</p>
                                     <p className="text-xl font-bold text-foreground leading-tight">{monthEventCount}</p>
@@ -703,9 +720,11 @@ export default function CalendarPage() {
                                             return (
                                                 <div
                                                     key={day.toISOString()}
-                                                    onClick={() => tryOpenCreate(day)}
+                                                    onClick={() => { if (window.matchMedia("(max-width: 639px)").matches) { setCurrentDate(new Date(day)); setView("day"); } else tryOpenCreate(day); }}
+                                                    onContextMenu={(e) => dayMenu(e, day)}
                                                     className={cn(
-                                                        "min-h-[100px] lg:min-h-[110px] border-b border-r border-border/60 p-1.5 transition-colors",
+                                                        "min-h-[64px] sm:min-h-[100px] lg:min-h-[116px] border-b border-r border-border/60 p-1 sm:p-1.5 transition-colors",
+                                                        isToday(day) && "bg-primary/[0.04]",
                                                         !isCurrent && "bg-muted/40",
                                                         isCurrent && !isWeekend && "bg-background",
                                                         isCurrent && isWeekend && "bg-muted/25",
@@ -720,7 +739,11 @@ export default function CalendarPage() {
                                                             {format(day, "d")}
                                                         </div>
                                                     </div>
-                                                    <div className="space-y-0.5">
+                                                    <div className="flex sm:hidden flex-wrap gap-0.5 px-0.5">
+                                                        {dayEvents.slice(0, 4).map((ev) => <span key={ev.id} className="w-1.5 h-1.5 rounded-full" style={{ background: DOT_COLORS[evColor(ev.color)] }} />)}
+                                                        {dayEvents.length > 4 && <span className="text-[9px] leading-none text-muted-foreground">+{dayEvents.length - 4}</span>}
+                                                    </div>
+                                                    <div className="hidden sm:block space-y-0.5">
                                                         {dayEvents.slice(0, 3).map((ev) => {
                                                             const color = evColor(ev.color);
                                                             const style = EV_STYLES[color];
@@ -728,8 +751,9 @@ export default function CalendarPage() {
                                                                 <button
                                                                     key={ev.id}
                                                                     onClick={(e) => { e.stopPropagation(); handleEventClick(ev); }}
+                                                                    onContextMenu={(e) => eventMenu(e, ev)}
                                                                     className={cn(
-                                                                        "w-full text-left text-[10px] font-medium px-1.5 py-0.5 rounded border-l-2 truncate flex items-center gap-1 transition-opacity hover:opacity-75",
+                                                                        "w-full text-left text-[11px] font-medium px-1.5 py-[3px] rounded-md border-l-2 truncate flex items-center gap-1 transition-[opacity,transform] hover:opacity-80 hover:translate-x-px",
                                                                         style.bg, style.border, style.text
                                                                     )}
                                                                 >
@@ -1029,7 +1053,7 @@ export default function CalendarPage() {
                                     </button>
                                 </div>
                                 <div className="grid grid-cols-7 mb-1">
-                                    {["M","T","W","T","F","S","S"].map((d, i) => (
+                                    {["L","M","X","J","V","S","D"].map((d, i) => (
                                         <div key={i} className={cn("text-center text-[9px] font-medium py-0.5", i >= 5 ? "text-rose-300" : "text-muted-foreground/50")}>
                                             {d}
                                         </div>
@@ -1106,10 +1130,10 @@ export default function CalendarPage() {
                                             </div>
                                             <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
                                                 <span className="inline-flex px-1.5 py-0.5 rounded-md bg-muted border border-border">
-                                                    {classifyEvent(selectedEvent)}
+                                                    {KIND_LABEL[classifyEvent(selectedEvent)]}
                                                 </span>
                                                 {typeof selectedEvent.reminderMinutes === "number" ? (
-                                                    <span>Reminder {selectedEvent.reminderMinutes}m</span>
+                                                    <span>Aviso {selectedEvent.reminderMinutes} min antes</span>
                                                 ) : (
                                                     <span>Sin recordatorio</span>
                                                 )}
@@ -1132,7 +1156,7 @@ export default function CalendarPage() {
                                                 onClick={(e) => handleOpenEdit(e, selectedEvent)}
                                                 className="w-full h-7 rounded-md bg-primary text-primary-foreground text-[11px] font-medium hover:bg-primary/90 transition-colors"
                                             >
-                                                Edit event
+                                                Editar evento
                                             </button>
                                         )}
                                     </motion.div>
@@ -1163,7 +1187,7 @@ export default function CalendarPage() {
                                                     <div className="min-w-0 flex-1">
                                                         <div className="text-[11px] font-medium text-foreground truncate">{ev.title}</div>
                                                         <div className="text-[10px] text-muted-foreground/80">
-                                                            {format(d, "MMM d")}
+                                                            {format(d, "d MMM", { locale: dateLocale })}
                                                             {!ev.allDay && ` · ${format(d, "HH:mm")}`}
                                                         </div>
                                                     </div>
@@ -1193,7 +1217,7 @@ export default function CalendarPage() {
                                 animate={{ y: 0 }}
                                 exit={{ y: "100%" }}
                                 transition={{ type: "spring", damping: 30, stiffness: 300 }}
-                                className="relative bg-background rounded-t-2xl w-full max-w-md p-5 pb-8"
+                                className="relative bg-background rounded-t-3xl w-full max-w-md p-5 pb-[max(2rem,env(safe-area-inset-bottom))] shadow-2xl"
                             >
                                 {/* Drag handle */}
                                 <div className="w-10 h-1 rounded-full bg-muted-foreground/20 mx-auto mb-4" />
@@ -1243,13 +1267,13 @@ export default function CalendarPage() {
                                             onClick={(e) => handleOpenEdit(e as unknown as React.MouseEvent, selectedEvent)}
                                             className="flex-1 h-10 rounded-xl bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 transition-colors"
                                         >
-                                            Edit event
+                                            Editar evento
                                         </button>
                                         <button
                                             onClick={() => setSelectedEvent(null)}
                                             className="flex-1 h-10 rounded-xl border border-border text-sm font-medium text-muted-foreground hover:bg-muted/50 transition-colors"
                                         >
-                                            Close
+                                            Cerrar
                                         </button>
                                     </div>
                                 )}
@@ -1258,6 +1282,7 @@ export default function CalendarPage() {
                     )}
                 </AnimatePresence>
 
+                {menu.element}
                 <ModalComponents />
                 <EventModal
                     isOpen={isModalOpen}

@@ -164,6 +164,7 @@ model Document {
   folder           Folder?           @relation(fields: [folderId], references: [id], onDelete: SetNull)
   icon             String?
   coverUrl         String?
+  settings         Json              @default("{}") // font, size, width, locked, coverY
   description      String            @default("")
   tags             String[]          @default([])
   starred          Boolean           @default(false)
@@ -834,6 +835,52 @@ model Project {
   domains           ProjectDomain[]
   deployments       Deployment[]
   services          ProjectService[]
+  plugins           SitePlugin[]
+  siteEvents        SiteEvent[]
+  uptimeChecks      UptimeCheck[]
+}
+
+/// Plugin attached to a deployed site (analytics, announcement, custom_code, uptime).
+model SitePlugin {
+  id        String   @id @default(uuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  kind      String
+  enabled   Boolean  @default(true)
+  config    Json     @default("{}")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([projectId, kind])
+}
+
+/// One page view collected by the analytics plugin (no cookies; visitor is a daily-rotating hash).
+model SiteEvent {
+  id        String   @id @default(uuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  ts        DateTime @default(now())
+  path      String
+  referrer  String?
+  visitor   String
+  device    String
+  browser   String
+
+  @@index([projectId, ts])
+}
+
+/// Result of an uptime probe against the production domain.
+model UptimeCheck {
+  id        String   @id @default(uuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  ts        DateTime @default(now())
+  ok        Boolean
+  status    Int?
+  latencyMs Int?
+  error     String?
+
+  @@index([projectId, ts])
 }
 
 /// Managed backing service (one per kind and environment), private to the project's network.
@@ -892,6 +939,7 @@ model Deployment {
   durationMs       Int?
   createdById      String?
   trigger          String    @default("manual") // manual | webhook | rollback
+  injected         Boolean   @default(false) // site plugins were injected into this version
   createdAt        DateTime  @default(now())
   finishedAt       DateTime?
 

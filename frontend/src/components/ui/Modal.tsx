@@ -100,7 +100,7 @@ export function Modal({ isOpen, onClose, title, description, children, width = "
                         exit={{ opacity: 0 }}
                         transition={{ duration: 0.15 }}
                         onClick={() => dismissible && onClose()}
-                        className="absolute inset-0 bg-black/60 backdrop-blur-[2px]"
+                        className="absolute inset-0 bg-black/50 backdrop-blur-[3px]"
                         aria-hidden="true"
                     />
                     <motion.div
@@ -110,17 +110,18 @@ export function Modal({ isOpen, onClose, title, description, children, width = "
                         aria-labelledby={title ? `${id}-title` : undefined}
                         aria-describedby={description ? `${id}-desc` : undefined}
                         tabIndex={-1}
-                        initial={{ opacity: 0, scale: 0.97, y: 12 }}
+                        initial={{ opacity: 0, scale: 0.98, y: 16 }}
                         animate={{ opacity: 1, scale: 1, y: 0 }}
-                        exit={{ opacity: 0, scale: 0.97, y: 12 }}
-                        transition={{ duration: 0.18, ease: [0.4, 0, 0.2, 1] }}
-                        className={`relative w-full ${width} bg-background border border-border/60 shadow-2xl shadow-black/20 rounded-t-2xl sm:rounded-2xl overflow-hidden flex flex-col max-h-[92vh] sm:max-h-[88vh] outline-none`}
+                        exit={{ opacity: 0, scale: 0.98, y: 16 }}
+                        transition={{ duration: 0.2, ease: [0.32, 0.72, 0, 1] }}
+                        className={`relative w-full ${width} bg-background ring-1 ring-black/5 dark:ring-white/10 shadow-2xl shadow-black/25 rounded-t-[22px] sm:rounded-2xl overflow-hidden flex flex-col max-h-[94dvh] sm:max-h-[88dvh] outline-none`}
                     >
+                        <div className="sm:hidden pt-2.5 pb-0.5 flex justify-center" aria-hidden="true"><span className="w-10 h-1 rounded-full bg-muted-foreground/25" /></div>
                         {title && (
-                            <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-border/50">
+                            <div className="flex items-start justify-between gap-4 px-5 sm:px-6 pt-3 sm:pt-5 pb-3 sm:pb-4 border-b border-border/50">
                                 <div className="min-w-0">
-                                    <h3 id={`${id}-title`} className="text-base font-semibold text-foreground tracking-tight truncate">{title}</h3>
-                                    {description && <p id={`${id}-desc`} className="text-sm text-muted-foreground mt-0.5">{description}</p>}
+                                    <h3 id={`${id}-title`} className="text-[17px] font-semibold text-foreground tracking-tight leading-snug">{title}</h3>
+                                    {description && <p id={`${id}-desc`} className="text-sm text-muted-foreground mt-1 leading-relaxed">{description}</p>}
                                 </div>
                                 {dismissible && (
                                     <button
@@ -134,7 +135,7 @@ export function Modal({ isOpen, onClose, title, description, children, width = "
                                 )}
                             </div>
                         )}
-                        <div className="p-6 overflow-y-auto overscroll-contain custom-scrollbar">
+                        <div className="px-5 sm:px-6 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 overflow-y-auto overscroll-contain custom-scrollbar">
                             {children}
                         </div>
                     </motion.div>

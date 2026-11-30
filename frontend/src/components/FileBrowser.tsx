@@ -12,6 +12,7 @@ import {
     CheckCircle, Search, Clock, Edit2, Check, X, Loader2
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { DriveDocuments } from "@/components/drive/DriveDocuments";
 import { cn } from "@/lib/utils";
 import { Modal, ModalFooter } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
@@ -1141,6 +1142,8 @@ export function FileBrowser({ refreshTrigger, searchQuery = "" }: FileBrowserPro
                     </div>
                 </div>
             </div>
+
+            <DriveDocuments folderId={folderParam} viewMode={viewMode} />
 
             {
                 loading ? (

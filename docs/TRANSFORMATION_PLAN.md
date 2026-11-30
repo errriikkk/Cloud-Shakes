@@ -254,3 +254,74 @@ with; images a collaborator embeds stay readable only to users with access to th
 inside documents are deferred.
 
 Tests: `tests/e2e/docs-e2e.sh`.
+
+## 4.6 Interface pass, Documents in Drive, site plugins
+
+**No emoji.** UI, templates, callouts, device-authorization pages and server logs use line icons / plain text. Document
+icons are `name:color` from a fixed set of line icons; callouts take a tone (info, success, warning, danger, idea) whose
+icon is drawn in CSS. Deploy logs use `==>`, `[ok]`, `[error]` markers.
+
+**Documents.** Text colour and highlight palettes, alignment (incl. justify), sub/superscript, clear formatting, a table
+toolbar (rows, columns, header, merge/split, delete) and callout tones. Per-document settings: font (sans/serif/mono),
+text size, page width, edit lock, cover position. 13 vector landscape covers (`/covers/*.svg`), gradients or an uploaded
+image, with a larger picker and live preview. Duplicate, copy link, move to a Drive folder. The API now checks that a
+document is only placed in a folder the user can write to (previously any folder id was accepted).
+
+**SHAKES document format (.sdoc).** Versioned JSON (`format: "shakes-doc", version: 1`) with body, title, icon, built-in
+cover, tags and settings; no comments/sharing/history. Export from the editor, list and Drive; import from Documents or
+straight into a Drive folder (`POST /api/documents/import`).
+
+**Drive.** Side panel with views, a lazy folder tree that follows the current folder, and storage usage; documents are
+listed inside their folders as `.sdoc` items (open, move, duplicate, download, delete, right-click).
+
+**Right-click menus** (shared `useContextMenu`): Drive files/folders/documents, Documents list, Deployments list, Photos,
+Calendar days and events, sidebar items.
+
+**Sidebar.** Per-user layout (this browser): pin items to a "Fijados" section, hide items, reorder sections and items by
+drag and drop or from the item's context menu; reset to default.
+
+**Photos.** Loads images from every folder (previously only the root, first 50), month groups, square or masonry
+layout with density control, selection with bulk download / trash, keyboard and swipe lightbox with info panel.
+
+**Calendar / modals.** Spanish throughout, scrollable filter row, compact month cells with dots on phones (tap opens
+the day), context menus. The shared modal is a proper bottom sheet on phones (handle, safe area, dvh heights).
+
+**Site plugins (Deploy).** When any injectable plugin is enabled, the deployer starts an *edge* container
+(`node:20-alpine`, uid 1000, read-only, 96 MB) that owns the app's network namespace and published port; the app joins it
+(`NetworkMode: container:<edge>`). The edge streams everything and inserts one tag into HTML responses:
+`<script defer src="https://api.shakes.es/api/deploy/p/<project>.js">`. The loader is generated from the current
+config (cached 30 s), so content changes are live; adding/removing the proxy needs a re-activation (one click, no
+rebuild). A watchdog restarts the app if its edge restarted.
+- *Analytics*: cookieless page views (`POST /api/deploy/collect/<project>`, text/plain beacon). Accepted only from the
+  project's verified domains, bots filtered, 120/min per IP, query strings dropped, referrer reduced to its host,
+  visitor = daily-rotating HMAC of IP + UA. Respects Do Not Track by default; 180-day retention. Report: views, unique
+  visitors, series, top pages, referrers, devices, browsers, live visitors.
+- *Announcement bar*: text/link rendered with `textContent`, 5 tones, top/bottom, dismissible.
+- *Custom code*: owner snippets for `<head>` / end of `<body>`.
+- *Uptime*: probe every 1/5/15 min through this server's own HTTPS edge (SNI = domain), latency, p95, incidents;
+  30-day retention.
+
+Tests: `docs-e2e.sh` (settings, folders, duplicate, .sdoc import) and `deploy-e2e.sh` section 1b (injection, loader,
+analytics filtering, uptime, edge isolation).
+
+## 4.7 Fixes after the first reboot + Word-style editor
+
+**Deployer did not start after a reboot.** Docker restores containers in arbitrary order; an app's edge container took
+172.30.1.2 (the deployer's fixed address on `shakes-run`) and the deployer failed with "Address already in use" (Docker
+does not retry network errors), so every deployment failed with "Deployer unreachable". Besides the outage, the host
+firewall trusts 172.30.1.2 to open connections into apps. Fix: `shakes-run` now reserves 172.30.1.0/25 — containers get
+addresses from 172.30.1.128/25 only (`IPRange`), and the deployer warns at start if the range is missing.
+`deploy/host/migrate-run-network.sh` recreates the network in place and reconnects the attached projects (applied on
+core-01; seconds of downtime for one project).
+
+**Transparent popovers/cards.** `bg-popover` and `bg-card` were used without matching theme tokens, so menus, the cover
+picker, the page-style popover, context menus and many cards had no background. Both tokens now exist (light and dark).
+
+**Word-style editor.** Ribbon with Inicio (format painter, font family, size in pt, grow/shrink, B/I/U/S, sub/sup,
+font and highlight colour incl. custom, clear formatting, bullets/numbering/tasks, indent/outdent, alignment, line
+spacing, style gallery, find), Insertar (page break, table grid picker, image, link, callout, quote, code, line, date,
+symbols), Diseño (print/web layout, A4/Letter, orientation, Word margin presets, document font/size/width) and Revisar
+(find & replace with case option, word count, comments, lock). Print layout shows a white sheet with real page size,
+margins and page boundary lines; status bar with page count, words, characters and zoom (50–200 %). PDF export uses the
+page setup (`@page`) and honours page breaks. New editor extensions: FontFamily, FontSize, LineHeight, Indent (Tab /
+Shift+Tab outside lists and tables), PageBreak (Ctrl+Enter).
