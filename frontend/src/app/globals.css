@@ -59,6 +59,8 @@
   --background: #ffffff;
   --surface: #ffffff;
   --popover: #ffffff;
+  --sheet: #ffffff;
+  --sheet-gap: #e9ebef;
   --card: #ffffff;
   --popover-foreground: #0b0b0c;
   --foreground: #0b0b0c;
@@ -87,6 +89,8 @@
   --background: #09090a;
   --surface: #111113;
   --popover: #141416;
+  --sheet: #18191c;
+  --sheet-gap: #0b0c0e;
   --card: #111113;
   --popover-foreground: #ededef;
   --foreground: #ededef;
@@ -275,3 +279,21 @@
 .ProseMirror-selectednode.shakes-page-break { border-top-color: var(--primary); }
 @media print { .shakes-page-break { border: 0; margin: 0; break-after: page; } .shakes-page-break::after { content: none; } }
 .shakes-prose p[data-indent], .shakes-prose h1[data-indent], .shakes-prose h2[data-indent], .shakes-prose h3[data-indent] { transition: margin-left .12s; }
+
+/* Page view: spacer that moves a block to the next sheet (layout only) */
+.shakes-page-gap { display: block; pointer-events: none; user-select: none; }
+.doc-sheet { box-shadow: none; }
+
+/* Notes editor */
+.note-prose { font-size: 15.5px; line-height: 1.7; }
+.note-prose > * + * { margin-top: .55em; }
+.note-prose h2 { font-size: 1.35em; font-weight: 650; margin-top: 1.1em; }
+.note-prose h3 { font-size: 1.12em; font-weight: 600; margin-top: 1em; }
+.note-prose ul[data-type="taskList"] { list-style: none; padding-left: .15em; }
+.note-prose ul[data-type="taskList"] li { display: flex; gap: .55em; align-items: flex-start; }
+.note-prose ul[data-type="taskList"] li > label { margin-top: .3em; }
+.note-prose ul[data-type="taskList"] li[data-checked="true"] > div { color: var(--muted-foreground); text-decoration: line-through; }
+.note-prose blockquote { border-left: 3px solid var(--border); padding-left: 1em; color: var(--muted-foreground); font-style: normal; }
+.note-prose pre { background: var(--muted); border-radius: 10px; padding: .8em 1em; font-size: .85em; color: var(--foreground); }
+.note-prose mark { background: rgb(250 204 21 / .4); color: inherit; border-radius: 3px; padding: 0 .1em; }
+.note-prose p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: var(--muted-foreground); opacity: .55; float: left; height: 0; pointer-events: none; }

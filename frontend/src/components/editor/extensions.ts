@@ -1,4 +1,6 @@
 import { Extension, Node, mergeAttributes } from "@tiptap/core";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
 
 /** Callout: highlighted note block with a tone (info, success, warning, danger, neutral). The icon is drawn by CSS. */
 export const CALLOUT_TONES = ["info", "success", "warning", "danger", "neutral"] as const;
@@ -177,4 +179,54 @@ export const PageBreak = Node.create({
         return { setPageBreak: () => ({ commands }: any) => commands.insertContent([{ type: this.name }, { type: "paragraph" }]) } as any;
     },
     addKeyboardShortcuts() { return { "Mod-Enter": () => (this.editor.commands as any).setPageBreak() }; },
+});
+
+// ---------------------------------------------------------------------------------------------
+// Pagination: the page view measures the blocks and stores, per top-level block position, the
+// height of a spacer that pushes the block to the top of the next page. Spacers are widget
+// decorations (never part of the document), so saving, exporting and collaboration are unaffected.
+
+export const paginationKey = new PluginKey<{ offsets: Record<number, number> }>("shakesPagination");
+
+export const Pagination = Extension.create({
+    name: "pagination",
+    addProseMirrorPlugins() {
+        return [new Plugin({
+            key: paginationKey,
+            state: {
+                init: () => ({ offsets: {} as Record<number, number> }),
+                apply(tr, value) {
+                    const meta = tr.getMeta(paginationKey);
+                    if (meta) return meta;
+                    if (!tr.docChanged) return value;
+                    const offsets: Record<number, number> = {};
+                    for (const [k, v] of Object.entries(value.offsets)) {
+                        const m = tr.mapping.mapResult(Number(k), -1);
+                        if (!m.deleted) offsets[m.pos] = v;
+                    }
+                    return { offsets };
+                },
+            },
+            props: {
+                decorations(state) {
+                    const st = paginationKey.getState(state);
+                    if (!st) return null;
+                    const decos: Decoration[] = [];
+                    for (const [k, h] of Object.entries(st.offsets)) {
+                        const pos = Number(k);
+                        if (h <= 0 || pos > state.doc.content.size) continue;
+                        decos.push(Decoration.widget(pos, () => {
+                            const d = document.createElement("div");
+                            d.className = "shakes-page-gap";
+                            d.style.height = `${h}px`;
+                            d.contentEditable = "false";
+                            d.setAttribute("aria-hidden", "true");
+                            return d;
+                        }, { side: -1, key: `gap-${pos}-${h}`, ignoreSelection: true }));
+                    }
+                    return DecorationSet.create(state.doc, decos);
+                },
+            },
+        })];
+    },
 });

@@ -30,7 +30,7 @@ import {
     ArrowUpToLine, ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, PanelTop, Info, CheckCircle2, AlertTriangle, OctagonAlert,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { Callout, BlockOps, FontSize, LineHeight, Indent, PageBreak } from "./extensions";
+import { Callout, BlockOps, FontSize, LineHeight, Indent, PageBreak, Pagination } from "./extensions";
 import { WordRibbon, type FileAction } from "./WordRibbon";
 import type { DocSettings } from "@/lib/sdoc";
 
@@ -190,7 +190,7 @@ export function TipTapEditor({ content, onChange, editable = true, placeholder =
             TableRow, TableHeader, TableCell,
             TextAlign.configure({ types: ["heading", "paragraph"] }),
             Highlight.configure({ multicolor: true }),
-            TextStyle, Color, Subscript, Superscript, FontFamily.configure({ types: ["textStyle"] }), FontSize, LineHeight, Indent, PageBreak,
+            TextStyle, Color, Subscript, Superscript, FontFamily.configure({ types: ["textStyle"] }), FontSize, LineHeight, Indent, PageBreak, Pagination,
             Callout,
             BlockOps,
         ],

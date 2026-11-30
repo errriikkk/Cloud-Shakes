@@ -27,6 +27,8 @@ const COLORS = [
     { name: "purple", value: "bg-violet-500 text-white" },
 ];
 
+const localDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
 export function EventModal({ isOpen, onClose, onSave, onDelete, initialData, selectedDate }: EventModalProps) {
     const [mounted, setMounted] = useState(false);
     const [isMobile, setIsMobile] = useState(false);
@@ -57,11 +59,11 @@ export function EventModal({ isOpen, onClose, onSave, onDelete, initialData, sel
             setTitle(initialData.title || "");
             setDescription(initialData.description || "");
             const start = initialData.startDate ? new Date(initialData.startDate) : new Date();
-            setStartDate(start.toISOString().split('T')[0]);
+            setStartDate(localDate(start));
             setStartTime(initialData.allDay ? "" : start.toTimeString().slice(0, 5));
             if (initialData.endDate) {
                 const end = new Date(initialData.endDate);
-                setEndDate(end.toISOString().split('T')[0]);
+                setEndDate(localDate(end));
                 setEndTime(initialData.allDay ? "" : end.toTimeString().slice(0, 5));
             } else {
                 setEndDate("");
@@ -74,12 +76,15 @@ export function EventModal({ isOpen, onClose, onSave, onDelete, initialData, sel
         } else if (selectedDate) {
             setTitle("");
             setDescription("");
-            const dateStr = selectedDate.toISOString().split('T')[0];
+            // Local calendar date (toISOString() is UTC and shifted the day in positive timezones)
+            const dateStr = localDate(selectedDate);
+            const timed = selectedDate.getHours() !== 0 || selectedDate.getMinutes() !== 0;
+            const end = new Date(selectedDate.getTime() + 60 * 60 * 1000);
             setStartDate(dateStr);
-            setStartTime("");
-            setEndDate(dateStr);
-            setEndTime("");
-            setAllDay(true);
+            setStartTime(timed ? selectedDate.toTimeString().slice(0, 5) : "");
+            setEndDate(timed ? localDate(end) : dateStr);
+            setEndTime(timed ? end.toTimeString().slice(0, 5) : "");
+            setAllDay(!timed);
             setPinned(false);
             setColor("primary");
             setReminderMinutes(15);
@@ -90,7 +95,7 @@ export function EventModal({ isOpen, onClose, onSave, onDelete, initialData, sel
         e.preventDefault();
         
         // Build start date with time if not all day
-        let startDateTime = new Date(startDate);
+        let startDateTime = new Date(`${startDate}T00:00:00`); // local date, not UTC
         if (!allDay && startTime) {
             const [hours, minutes] = startTime.split(':');
             startDateTime.setHours(parseInt(hours), parseInt(minutes), 0, 0);
@@ -101,7 +106,7 @@ export function EventModal({ isOpen, onClose, onSave, onDelete, initialData, sel
         // Build end date with time if not all day
         let endDateTime: Date | null = null;
         if (endDate) {
-            endDateTime = new Date(endDate);
+            endDateTime = new Date(`${endDate}T00:00:00`);
             if (!allDay && endTime) {
                 const [hours, minutes] = endTime.split(':');
                 endDateTime.setHours(parseInt(hours), parseInt(minutes), 0, 0);

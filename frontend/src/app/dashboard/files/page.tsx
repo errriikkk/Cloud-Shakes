@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import axios from "axios";
 import { Search, HardDrive, Clock, Star, Trash2, PanelLeftClose, PanelLeftOpen, Cloud } from "lucide-react";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
-import { FileBrowser } from "@/components/FileBrowser";
+import { DriveBrowser } from "@/components/drive/DriveBrowser";
 import { DriveCollection, type CollectionView } from "@/components/drive/DriveCollection";
 import { FolderTree } from "@/components/drive/FolderTree";
 import { API_ENDPOINTS } from "@/lib/api";
@@ -114,7 +114,7 @@ function DriveContent() {
 
                 <div className="rounded-2xl border border-border bg-background overflow-hidden">
                     {view === "all" ? (
-                        <FileBrowser refreshTrigger={0} searchQuery={searchQuery} />
+                        <DriveBrowser searchQuery={searchQuery} />
                     ) : (
                         <div className="p-4 sm:p-6">
                             <DriveCollection view={view} onOpenFile={(id, folderId) => router.push(`/dashboard/files?${folderId ? `folder=${folderId}&` : ""}preview=${id}`)} />

@@ -25,6 +25,7 @@ import { DOC_COLORS, DOC_ICONS, DocIcon, parseDocIcon } from "@/lib/docIcons";
 import { buildSdoc, DocSettings, SDOC_MIME } from "@/lib/sdoc";
 import { FolderPicker } from "@/components/drive/FolderPicker";
 import type { FileAction } from "@/components/editor/WordRibbon";
+import { paginate, clearPagination, PAGE_GAP } from "@/lib/paginate";
 
 type Level = "read" | "edit" | "review" | "full";
 type Version = { id: string; title: string; createdAt: string };
@@ -564,13 +565,26 @@ export default function DocumentDetailPage() {
   const pageView = (settings.view || "page") === "page" && wide && mode !== "read";
   const geo = pageGeometry(settings);
   const zoom = Math.max(50, Math.min(200, settings.zoom || 100));
+  // Word-like pagination: blocks that do not fit move to the top of the next sheet
   useEffect(() => {
-    const el = sheetRef.current;
-    if (!el || !pageView) return;
-    const ro = new ResizeObserver(() => setPages(Math.max(1, Math.ceil((el.offsetHeight - 1) / geo.H))));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [pageView, geo.H, loaded]);
+    if (!editor) return;
+    if (!pageView) { clearPagination(editor); return; }
+    let raf = 0;
+    const run = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => { const el = sheetRef.current; if (el && !editor.isDestroyed) setPages(paginate(editor, el, { H: geo.H, my: geo.my })); });
+    };
+    run();
+    editor.on("update", run);
+    const ro = new ResizeObserver(run);
+    if (sheetRef.current) ro.observe(sheetRef.current);
+    const onLoad = (e: Event) => { if ((e.target as HTMLElement)?.tagName === "IMG") run(); };
+    const dom = editor.view.dom;
+    dom.addEventListener("load", onLoad, true);
+    (document as any).fonts?.ready?.then(run);
+    return () => { cancelAnimationFrame(raf); editor.off("update", run); ro.disconnect(); dom.removeEventListener("load", onLoad, true); };
+  }, [editor, pageView, geo.H, geo.W, geo.my, geo.mx, title, coverUrl, icon, tags.length, settings.font, settings.size]);
+  const sheetHeight = pages * (geo.H + PAGE_GAP) - PAGE_GAP;
 
   const jumpTo = (i: number) => {
     const el = editor?.view.dom.querySelectorAll("h1, h2, h3, h4, h5, h6")[i] as HTMLElement | undefined;
@@ -729,12 +743,13 @@ export default function DocumentDetailPage() {
 
         <div className="flex-1 flex min-h-0">
           {/* Document */}
-          <div className={cn("flex-1 min-w-0 overflow-auto", pageView && "bg-[#e9ebef] dark:bg-[#0b0c0e]")}>
+          <div className={cn("flex-1 min-w-0 overflow-auto", pageView && "bg-[var(--sheet-gap)]")}>
            <div className={cn(pageView && "py-10 px-6 w-fit min-w-full")}>
-           <div ref={sheetRef} className={cn(pageView && "mx-auto bg-white dark:bg-[#18191c] shadow-[0_1px_3px_rgba(0,0,0,.10),0_10px_30px_rgba(0,0,0,.08)] overflow-hidden")}
+           <div className={cn(pageView && "mx-auto")} style={pageView ? { width: geo.W * zoom / 100, height: sheetHeight * zoom / 100 } : undefined}>
+           <div ref={sheetRef} className={cn(pageView && "doc-sheet relative")}
              style={pageView ? {
-               width: geo.W, minHeight: geo.H, zoom: zoom / 100,
-               backgroundImage: `repeating-linear-gradient(to bottom, transparent 0, transparent ${geo.H - 1}px, rgba(120,120,130,.35) ${geo.H - 1}px, rgba(120,120,130,.35) ${geo.H}px)`,
+               width: geo.W, minHeight: sheetHeight, transform: `scale(${zoom / 100})`, transformOrigin: "top left",
+               backgroundImage: `repeating-linear-gradient(to bottom, var(--sheet) 0, var(--sheet) ${geo.H}px, var(--sheet-gap) ${geo.H}px, var(--sheet-gap) ${geo.H + PAGE_GAP}px)`,
              } : undefined}>
             {cover && (
               <div className="relative h-44 md:h-56 group" style={cover}>
@@ -840,6 +855,7 @@ export default function DocumentDetailPage() {
                 </>
               )}
             </div>
+           </div>
            </div>
            </div>
           </div>
